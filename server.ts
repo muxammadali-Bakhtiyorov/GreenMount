@@ -21,7 +21,13 @@ async function startServer() {
       res.json(result);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Prediction failed.';
-      const status = msg.includes('exceeds 2,500 ha') || msg.includes('Invalid') ? 400 : 500;
+      const status =
+        msg.includes('exceeds 15,000 ha') ||
+        msg.includes('exceeds 2,500 ha') ||
+        msg.includes('Invalid') ||
+        msg.includes('positive area')
+          ? 400
+          : 500;
       res.status(status).json({ error: msg });
     }
   });

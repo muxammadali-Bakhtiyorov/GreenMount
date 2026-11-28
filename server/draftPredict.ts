@@ -1,5 +1,7 @@
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { fromUrl, type GeoTIFF } from 'geotiff';
 import proj4 from 'proj4';
 import { predictProbability, type GbdtModelArtifact } from './gbdt.js';
@@ -100,8 +102,24 @@ const stacCache = new Map<string, StacFeature>();
 
 function getModel(): GbdtModelArtifact {
   if (!cachedModel) {
-    const modelPath = path.resolve(process.cwd(), 'server/arslanbob_model.json');
-    cachedModel = JSON.parse(fs.readFileSync(modelPath, 'utf8')) as GbdtModelArtifact;
+    try {
+      const require = createRequire(import.meta.url);
+      cachedModel = require('./arslanbob_model.json') as GbdtModelArtifact;
+      return cachedModel;
+    } catch {
+      const localDir = path.dirname(fileURLToPath(import.meta.url));
+      const candidates = [
+        path.resolve(localDir, 'arslanbob_model.json'),
+        path.resolve(process.cwd(), 'server/arslanbob_model.json'),
+      ];
+      for (const candidate of candidates) {
+        if (fs.existsSync(candidate)) {
+          cachedModel = JSON.parse(fs.readFileSync(candidate, 'utf8')) as GbdtModelArtifact;
+          return cachedModel;
+        }
+      }
+      throw new Error('Could not locate server/arslanbob_model.json');
+    }
   }
   return cachedModel;
 }
