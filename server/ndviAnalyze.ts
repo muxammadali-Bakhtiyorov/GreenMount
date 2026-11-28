@@ -1,0 +1,759 @@
+import { fromUrl, writeArrayBuffer, type GeoTIFF } from 'geotiff';
+import proj4 from 'proj4';
+
+export interface NdviAnalyzeInput {
+  polygon?: [number, number][];
+  bbox: [number, number, number, number]; // [minLon, minLat, maxLon, maxLat]
+  startDate?: string;
+  endDate?: string;
+  maxCloud?: number;
+  baselineYear?: number | null;
+}
+
+export interface NdviTimePoint {
+  date: string;
+  sceneId: string;
+  cloudCover: number;
+  meanNdvi: number;
+  validPixels: number;
+}
+
+export interface NdviVegClassStat {
+  id: 'bare' | 'sparse' | 'grassland' | 'shrub' | 'dense' | 'very_dense';
+  label: string;
+  range: string;
+  color: string;
+  pixelCount: number;
+  areaHa: number;
+  pct: number;
+}
+
+export interface NdviAnalyzeResponse {
+  status: 'ok' | 'empty';
+  message?: string;
+  meta: {
+    startDate: string;
+    endDate: string;
+    maxCloud: number;
+    baselineYear: number | null;
+    scaleM: number;
+    areaHa: number;
+    areaKm2: number;
+    perimeterKm: number;
+    centroid: { lon: number; lat: number };
+    bbox: [number, number, number, number];
+    regionLabel: string;
+    scenesUsed: string[];
+  };
+  stats: {
+    mean: number;
+    min: number;
+    max: number;
+    std: number;
+    median: number;
+    validPixels: number;
+  };
+  classes: NdviVegClassStat[];
+  timeSeries: NdviTimePoint[];
+  change?: {
+    baselineYear: number;
+    meanDiff: number;
+    declineHa: number;
+    gainHa: number;
+    declinePct: number;
+  };
+  raster: {
+    width: number;
+    height: number;
+    bbox: [number, number, number, number];
+    ndvi: (number | null)[];
+    diff?: (number | null)[];
+  };
+}
+
+interface StacFeature {
+  id: string;
+  properties: {
+    datetime: string;
+    'eo:cloud_cover': number;
+    'proj:code'?: string;
+    'proj:epsg'?: number;
+  };
+  assets: {
+    blue?: { href: string };
+    green?: { href: string };
+    red?: { href: string };
+    nir?: { href: string };
+    swir16?: { href: string };
+    swir22?: { href: string };
+    scl?: { href: string };
+  };
+}
+
+const EARTH_RADIUS_M = 6378137;
+const DEG_TO_RAD = Math.PI / 180;
+export const NDVI_MAX_AREA_KM2 = 400;
+
+const tiffCache = new Map<string, Promise<GeoTIFF>>();
+const analyzeCache = new Map<string, NdviAnalyzeResponse>();
+
+function getTiff(url: string): Promise<GeoTIFF> {
+  let p = tiffCache.get(url);
+  if (!p) {
+    if (tiffCache.size > 64) {
+      const oldest = tiffCache.keys().next().value;
+      if (oldest) tiffCache.delete(oldest);
+    }
+    p = fromUrl(url).catch((err) => {
+      tiffCache.delete(url);
+      throw err;
+    });
+    tiffCache.set(url, p);
+  }
+  return p;
+}
+
+function computeGeodesicAreaHa(coords: [number, number][]): number {
+  if (coords.length < 3) return 0;
+  let total = 0;
+  const n = coords.length;
+  for (let i = 0; i < n; i++) {
+    const [lon1Deg, lat1Deg] = coords[i];
+    const [lon2Deg, lat2Deg] = coords[(i + 1) % n];
+    const lon1 = lon1Deg * DEG_TO_RAD;
+    const lat1 = lat1Deg * DEG_TO_RAD;
+    const lon2 = lon2Deg * DEG_TO_RAD;
+    const lat2 = lat2Deg * DEG_TO_RAD;
+    total += (lon2 - lon1) * (2 + Math.sin(lat1) + Math.sin(lat2));
+  }
+  return Math.abs((total * EARTH_RADIUS_M * EARTH_RADIUS_M) / 2) / 10_000;
+}
+
+function computePerimeterKm(coords: [number, number][]): number {
+  if (coords.length < 2) return 0;
+  let totalM = 0;
+  for (let i = 0; i < coords.length; i++) {
+    const [lon1, lat1] = coords[i];
+    const [lon2, lat2] = coords[(i + 1) % coords.length];
+    const dLat = (lat2 - lat1) * DEG_TO_RAD;
+    const dLon = (lon2 - lon1) * DEG_TO_RAD;
+    const a =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(lat1 * DEG_TO_RAD) * Math.cos(lat2 * DEG_TO_RAD) * Math.sin(dLon / 2) ** 2;
+    totalM += 2 * EARTH_RADIUS_M * Math.asin(Math.min(1, Math.sqrt(a)));
+  }
+  return totalM / 1000;
+}
+
+function pointInRing(lon: number, lat: number, ring: [number, number][]): boolean {
+  if (ring.length < 3) return true;
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i][0];
+    const yi = ring[i][1];
+    const xj = ring[j][0];
+    const yj = ring[j][1];
+    const intersect =
+      yi > lat !== yj > lat &&
+      lon < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-15) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function inferRegionLabel(lon: number, lat: number): string {
+  if (lon >= 69.85 && lon <= 70.65 && lat >= 41.05 && lat <= 41.80) {
+    if (lat >= 41.45) return 'Tashkent Region · Bostanliq (Charvak)';
+    return 'Tashkent Region · Bostanliq (Chimgan / Amirsoy)';
+  }
+  if (lon >= 72.80 && lon <= 73.15 && lat >= 41.22 && lat <= 41.48) {
+    return 'Jalal-Abad · Bazar-Korgon (Arslanbob)';
+  }
+  if (lon >= 69.10 && lon <= 69.50 && lat >= 41.15 && lat <= 41.45) {
+    return 'Tashkent City / Metro';
+  }
+  if (lon >= 56.0 && lon <= 73.3 && lat >= 37.1 && lat <= 45.6) {
+    return `Uzbekistan / Central Asia (${lat.toFixed(3)}°N, ${lon.toFixed(3)}°E)`;
+  }
+  return `ROI (${lat.toFixed(3)}°N, ${lon.toFixed(3)}°E)`;
+}
+
+function getUtmProj(feat: StacFeature, lon: number, lat: number): string {
+  const code = feat.properties['proj:code'];
+  const epsg =
+    feat.properties['proj:epsg'] ??
+    (code && code.includes(':') ? Number(code.split(':')[1]) : undefined);
+  if (epsg && epsg >= 32601 && epsg <= 32660) {
+    return `+proj=utm +zone=${epsg - 32600} +datum=WGS84 +units=m +no_defs`;
+  }
+  if (epsg && epsg >= 32701 && epsg <= 32760) {
+    return `+proj=utm +zone=${epsg - 32700} +south +datum=WGS84 +units=m +no_defs`;
+  }
+  const zone = Math.floor((lon + 180) / 6) + 1;
+  return `+proj=utm +zone=${zone}${lat < 0 ? ' +south' : ''} +datum=WGS84 +units=m +no_defs`;
+}
+
+function medianOf(arr: number[]): number {
+  const n = arr.length;
+  if (n === 0) return NaN;
+  if (n === 1) return arr[0];
+  if (n === 2) return (arr[0] + arr[1]) / 2;
+  arr.sort((a, b) => a - b);
+  const mid = n >> 1;
+  return n % 2 === 1 ? arr[mid] : (arr[mid - 1] + arr[mid]) / 2;
+}
+
+function pickGridScaleM(areaKm2: number): number {
+  if (areaKm2 <= 8) return 10;
+  if (areaKm2 <= 40) return 20;
+  if (areaKm2 <= 160) return 30;
+  return 50;
+}
+
+async function searchStacScenes(
+  bbox: [number, number, number, number],
+  startDate: string,
+  endDate: string,
+  maxCloud: number,
+  maxScenes: number
+): Promise<StacFeature[]> {
+  const cleanStart = /^\d{4}-\d{2}-\d{2}$/.test(startDate) ? startDate : '2025-06-01';
+  const cleanEnd = /^\d{4}-\d{2}-\d{2}$/.test(endDate) ? endDate : '2025-09-01';
+  const cloudCap = Math.max(5, Math.min(95, Number.isFinite(maxCloud) ? maxCloud : 20));
+
+  for (const threshold of [cloudCap, Math.min(95, cloudCap + 25)]) {
+    const resp = await fetch('https://earth-search.aws.element84.com/v1/search', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        collections: ['sentinel-2-l2a'],
+        bbox,
+        datetime: `${cleanStart}T00:00:00Z/${cleanEnd}T23:59:59Z`,
+        query: { 'eo:cloud_cover': { lt: threshold } },
+        limit: 40,
+      }),
+    });
+    if (!resp.ok) {
+      throw new Error(`Sentinel-2 STAC search failed (${resp.status}).`);
+    }
+    const data = (await resp.json()) as { features?: StacFeature[] };
+    const candidates = (data.features ?? []).filter(
+      (f) => f.assets?.red?.href && f.assets?.nir?.href
+    );
+    if (candidates.length === 0) continue;
+
+    // Deduplicate by calendar day (prefer lowest cloud cover per day), then sort chronologically
+    const bestByDay = new Map<string, StacFeature>();
+    for (const c of candidates) {
+      const day = c.properties.datetime.slice(0, 10);
+      const existing = bestByDay.get(day);
+      if (
+        !existing ||
+        (c.properties['eo:cloud_cover'] ?? 100) < (existing.properties['eo:cloud_cover'] ?? 100)
+      ) {
+        bestByDay.set(day, c);
+      }
+    }
+
+    const deduped = Array.from(bestByDay.values());
+    deduped.sort(
+      (a, b) => (a.properties['eo:cloud_cover'] ?? 100) - (b.properties['eo:cloud_cover'] ?? 100)
+    );
+    const chosen = deduped.slice(0, maxScenes);
+    chosen.sort((a, b) => a.properties.datetime.localeCompare(b.properties.datetime));
+    return chosen;
+  }
+
+  return [];
+}
+
+function isSclClear(sclVal: number): boolean {
+  // Exclude 0=no data, 1=saturated, 3=cloud shadow, 8=cloud med, 9=cloud high, 10=cirrus, 11=snow/ice
+  return (
+    sclVal !== 0 &&
+    sclVal !== 1 &&
+    sclVal !== 3 &&
+    sclVal !== 8 &&
+    sclVal !== 9 &&
+    sclVal !== 10 &&
+    sclVal !== 11
+  );
+}
+
+async function readSceneNdvi(
+  feat: StacFeature,
+  bbox: [number, number, number, number],
+  width: number,
+  height: number
+): Promise<{ feat: StacFeature; ndvi: Float32Array }> {
+  const [minLon, minLat, maxLon, maxLat] = bbox;
+  const centerLon = (minLon + maxLon) / 2;
+  const centerLat = (minLat + maxLat) / 2;
+  const utm = getUtmProj(feat, centerLon, centerLat);
+  const [minX, minY] = proj4('EPSG:4326', utm, [minLon, minLat]);
+  const [maxX, maxY] = proj4('EPSG:4326', utm, [maxLon, maxLat]);
+  const utmBox: [number, number, number, number] = [minX, minY, maxX, maxY];
+
+  const [rRas, nRas, sclRas] = await Promise.all([
+    getTiff(feat.assets.red!.href).then((t) =>
+      t.readRasters({ bbox: utmBox, width, height, resampleMethod: 'bilinear' })
+    ),
+    getTiff(feat.assets.nir!.href).then((t) =>
+      t.readRasters({ bbox: utmBox, width, height, resampleMethod: 'bilinear' })
+    ),
+    feat.assets.scl?.href
+      ? getTiff(feat.assets.scl.href).then((t) =>
+          t.readRasters({ bbox: utmBox, width, height, resampleMethod: 'nearest' })
+        )
+      : Promise.resolve(null),
+  ]);
+
+  const redArr = rRas[0] as ArrayLike<number>;
+  const nirArr = nRas[0] as ArrayLike<number>;
+  const sclArr = sclRas ? (sclRas[0] as ArrayLike<number>) : null;
+
+  const out = new Float32Array(width * height);
+  out.fill(Number.NaN);
+
+  for (let i = 0; i < out.length; i++) {
+    if (sclArr && !isSclClear(Number(sclArr[i]))) continue;
+    const red = Number(redArr[i]);
+    const nir = Number(nirArr[i]);
+    if (
+      Number.isFinite(red) &&
+      Number.isFinite(nir) &&
+      red > 0 &&
+      nir > 0 &&
+      nir + red > 0
+    ) {
+      out[i] = Math.max(-1, Math.min(1, (nir - red) / (nir + red)));
+    }
+  }
+
+  return { feat, ndvi: out };
+}
+
+export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnalyzeResponse> {
+  const {
+    bbox,
+    polygon,
+    startDate = '2025-06-01',
+    endDate = '2025-09-01',
+    maxCloud = 20,
+    baselineYear = null,
+  } = input;
+
+  if (!Array.isArray(bbox) || bbox.length !== 4 || !bbox.every(Number.isFinite)) {
+    throw new Error('Invalid bbox parameter.');
+  }
+  const [minLon, minLat, maxLon, maxLat] = bbox;
+  if (maxLon <= minLon || maxLat <= minLat) {
+    throw new Error('Bounding box must have positive area.');
+  }
+
+  const ring: [number, number][] =
+    Array.isArray(polygon) && polygon.length >= 3
+      ? polygon
+      : [
+          [minLon, minLat],
+          [minLon, maxLat],
+          [maxLon, maxLat],
+          [maxLon, minLat],
+        ];
+
+  const areaHa = computeGeodesicAreaHa(ring);
+  const areaKm2 = areaHa / 100;
+  if (areaKm2 > NDVI_MAX_AREA_KM2) {
+    throw new Error(
+      `Drawn area (${areaKm2.toFixed(1)} km²) exceeds the ${NDVI_MAX_AREA_KM2} km² live NDVI limit. Draw a smaller region.`
+    );
+  }
+
+  const cacheKey = JSON.stringify({
+    bbox: bbox.map((v) => Number(v.toFixed(5))),
+    ring: ring.map(([x, y]) => [Number(x.toFixed(5)), Number(y.toFixed(5))]),
+    startDate,
+    endDate,
+    maxCloud,
+    baselineYear,
+  });
+
+  const cached = analyzeCache.get(cacheKey);
+  if (cached) return cached;
+
+  const centerLon = (minLon + maxLon) / 2;
+  const centerLat = (minLat + maxLat) / 2;
+  const spanLonM = (maxLon - minLon) * 111320 * Math.cos(centerLat * DEG_TO_RAD);
+  const spanLatM = (maxLat - minLat) * 110540;
+  const scaleM = pickGridScaleM(areaKm2);
+
+  let width = Math.max(8, Math.round(spanLonM / scaleM));
+  let height = Math.max(8, Math.round(spanLatM / scaleM));
+  const maxDim = 260;
+  if (width > maxDim || height > maxDim) {
+    const ratio = maxDim / Math.max(width, height);
+    width = Math.max(8, Math.round(width * ratio));
+    height = Math.max(8, Math.round(height * ratio));
+  }
+
+  const scenes = await searchStacScenes(bbox, startDate, endDate, maxCloud, 8);
+  const perimeterKm = computePerimeterKm(ring);
+  const regionLabel = inferRegionLabel(centerLon, centerLat);
+
+  if (scenes.length === 0) {
+    return {
+      status: 'empty',
+      message: `No Sentinel-2 scenes found between ${startDate} and ${endDate} with cloud cover < ${maxCloud}%.`,
+      meta: {
+        startDate,
+        endDate,
+        maxCloud,
+        baselineYear,
+        scaleM,
+        areaHa: Number(areaHa.toFixed(2)),
+        areaKm2: Number(areaKm2.toFixed(3)),
+        perimeterKm: Number(perimeterKm.toFixed(2)),
+        centroid: { lon: Number(centerLon.toFixed(5)), lat: Number(centerLat.toFixed(5)) },
+        bbox,
+        regionLabel,
+        scenesUsed: [],
+      },
+      stats: { mean: 0, min: 0, max: 0, std: 0, median: 0, validPixels: 0 },
+      classes: [],
+      timeSeries: [],
+      raster: { width, height, bbox, ndvi: [] },
+    };
+  }
+
+  // Precompute inside-polygon mask on grid
+  const totalPixels = width * height;
+  const insideMask = new Uint8Array(totalPixels);
+  let insideCount = 0;
+  for (let r = 0; r < height; r++) {
+    const lat = maxLat - ((r + 0.5) / height) * (maxLat - minLat);
+    for (let c = 0; c < width; c++) {
+      const lon = minLon + ((c + 0.5) / width) * (maxLon - minLon);
+      if (pointInRing(lon, lat, ring)) {
+        insideMask[r * width + c] = 1;
+        insideCount++;
+      }
+    }
+  }
+
+  const [sceneReadings, baselineReadings] = await Promise.all([
+    Promise.all(scenes.map((s) => readSceneNdvi(s, bbox, width, height))),
+    baselineYear
+      ? searchStacScenes(
+          bbox,
+          `${baselineYear}-06-01`,
+          `${baselineYear}-09-30`,
+          Math.max(maxCloud, 25),
+          3
+        ).then((bScenes) => Promise.all(bScenes.map((s) => readSceneNdvi(s, bbox, width, height))))
+      : Promise.resolve([]),
+  ]);
+
+  // Build time-series per scene
+  const timeSeries: NdviTimePoint[] = [];
+  for (const sr of sceneReadings) {
+    let sum = 0;
+    let cnt = 0;
+    for (let i = 0; i < totalPixels; i++) {
+      if (!insideMask[i]) continue;
+      const val = sr.ndvi[i];
+      if (Number.isFinite(val)) {
+        sum += val;
+        cnt++;
+      }
+    }
+    if (cnt > 0) {
+      timeSeries.push({
+        date: sr.feat.properties.datetime.slice(0, 10),
+        sceneId: sr.feat.id,
+        cloudCover: Number((sr.feat.properties['eo:cloud_cover'] ?? 0).toFixed(1)),
+        meanNdvi: Number((sum / cnt).toFixed(4)),
+        validPixels: cnt,
+      });
+    }
+  }
+
+  // Median NDVI composite across scenes
+  const ndviRaster: (number | null)[] = new Array(totalPixels).fill(null);
+  const validValues: number[] = [];
+  const counts = [0, 0, 0, 0, 0, 0]; // Bare, Sparse, Grassland, Shrub/Crop, Dense, Very Dense
+
+  let sum = 0;
+  let min = Infinity;
+  let max = -Infinity;
+
+  for (let i = 0; i < totalPixels; i++) {
+    if (!insideMask[i]) continue;
+    const vals: number[] = [];
+    for (const sr of sceneReadings) {
+      const v = sr.ndvi[i];
+      if (Number.isFinite(v)) vals.push(v);
+    }
+    if (vals.length === 0) continue;
+
+    const med = medianOf(vals);
+    const rounded = Number(med.toFixed(4));
+    ndviRaster[i] = rounded;
+    validValues.push(med);
+    sum += med;
+    if (med < min) min = med;
+    if (med > max) max = med;
+
+    if (med < 0.1) counts[0]++;
+    else if (med < 0.3) counts[1]++;
+    else if (med < 0.5) counts[2]++;
+    else if (med < 0.7) counts[3]++;
+    else if (med < 0.85) counts[4]++;
+    else counts[5]++;
+  }
+
+  if (validValues.length === 0) {
+    return {
+      status: 'empty',
+      message: 'All pixels inside the drawn boundary were masked by clouds or snow in this window.',
+      meta: {
+        startDate,
+        endDate,
+        maxCloud,
+        baselineYear,
+        scaleM,
+        areaHa: Number(areaHa.toFixed(2)),
+        areaKm2: Number(areaKm2.toFixed(3)),
+        perimeterKm: Number(perimeterKm.toFixed(2)),
+        centroid: { lon: Number(centerLon.toFixed(5)), lat: Number(centerLat.toFixed(5)) },
+        bbox,
+        regionLabel,
+        scenesUsed: scenes.map((s) => s.id),
+      },
+      stats: { mean: 0, min: 0, max: 0, std: 0, median: 0, validPixels: 0 },
+      classes: [],
+      timeSeries,
+      raster: { width, height, bbox, ndvi: [] },
+    };
+  }
+
+  const validCount = validValues.length;
+  const mean = sum / validCount;
+  let sqDiff = 0;
+  for (let i = 0; i < validCount; i++) {
+    const d = validValues[i] - mean;
+    sqDiff += d * d;
+  }
+  const std = Math.sqrt(sqDiff / validCount);
+  const median = medianOf([...validValues]);
+
+  // Scale hectare per pixel proportionally to true geodesic polygon area
+  const haPerValidPixel = areaHa / Math.max(1, insideCount);
+  const classDefs: Array<{
+    id: NdviVegClassStat['id'];
+    label: string;
+    range: string;
+    color: string;
+  }> = [
+    { id: 'bare', label: 'Bare / Water', range: '0 - 0.1', color: '#b91c1c' },
+    { id: 'sparse', label: 'Sparse', range: '0.1 - 0.3', color: '#ea580c' },
+    { id: 'grassland', label: 'Grassland', range: '0.3 - 0.5', color: '#eab308' },
+    { id: 'shrub', label: 'Shrub / Crop', range: '0.5 - 0.7', color: '#84cc16' },
+    { id: 'dense', label: 'Dense', range: '0.7 - 0.85', color: '#16a34a' },
+    { id: 'very_dense', label: 'Very Dense', range: '0.85+', color: '#14532d' },
+  ];
+
+  const classes: NdviVegClassStat[] = classDefs.map((def, idx) => ({
+    ...def,
+    pixelCount: counts[idx],
+    areaHa: Number((counts[idx] * haPerValidPixel).toFixed(2)),
+    pct: Number(((counts[idx] / validCount) * 100).toFixed(1)),
+  }));
+
+  // Optional baseline comparison
+  let changeObj: NdviAnalyzeResponse['change'] | undefined;
+  let diffRaster: (number | null)[] | undefined;
+
+  if (baselineYear && baselineReadings.length > 0) {
+    diffRaster = new Array(totalPixels).fill(null);
+    let diffSum = 0;
+    let diffCount = 0;
+    let declineCount = 0;
+    let gainCount = 0;
+
+    for (let i = 0; i < totalPixels; i++) {
+      const currVal = ndviRaster[i];
+      if (currVal === null) continue;
+      const bVals: number[] = [];
+      for (const br of baselineReadings) {
+        const v = br.ndvi[i];
+        if (Number.isFinite(v)) bVals.push(v);
+      }
+      if (bVals.length === 0) continue;
+      const baseMed = medianOf(bVals);
+      const diff = currVal - baseMed;
+      diffRaster[i] = Number(diff.toFixed(4));
+      diffSum += diff;
+      diffCount++;
+      if (diff <= -0.15) declineCount++;
+      if (diff >= 0.15) gainCount++;
+    }
+
+    if (diffCount > 0) {
+      const declineHa = declineCount * haPerValidPixel;
+      changeObj = {
+        baselineYear,
+        meanDiff: Number((diffSum / diffCount).toFixed(4)),
+        declineHa: Number(declineHa.toFixed(2)),
+        gainHa: Number((gainCount * haPerValidPixel).toFixed(2)),
+        declinePct: Number(((declineCount / diffCount) * 100).toFixed(1)),
+      };
+    }
+  }
+
+  const result: NdviAnalyzeResponse = {
+    status: 'ok',
+    meta: {
+      startDate,
+      endDate,
+      maxCloud,
+      baselineYear,
+      scaleM,
+      areaHa: Number(areaHa.toFixed(2)),
+      areaKm2: Number(areaKm2.toFixed(3)),
+      perimeterKm: Number(perimeterKm.toFixed(2)),
+      centroid: { lon: Number(centerLon.toFixed(5)), lat: Number(centerLat.toFixed(5)) },
+      bbox,
+      regionLabel,
+      scenesUsed: scenes.map((s) => s.id),
+    },
+    stats: {
+      mean: Number(mean.toFixed(3)),
+      min: Number(min.toFixed(3)),
+      max: Number(max.toFixed(3)),
+      std: Number(std.toFixed(3)),
+      median: Number(median.toFixed(3)),
+      validPixels: validCount,
+    },
+    classes,
+    timeSeries,
+    ...(changeObj ? { change: changeObj } : {}),
+    raster: {
+      width,
+      height,
+      bbox,
+      ndvi: ndviRaster,
+      ...(diffRaster ? { diff: diffRaster } : {}),
+    },
+  };
+
+  if (analyzeCache.size >= 20) {
+    const oldest = analyzeCache.keys().next().value;
+    if (oldest) analyzeCache.delete(oldest);
+  }
+  analyzeCache.set(cacheKey, result);
+  return result;
+}
+
+export async function generateNdviGeoTiff(
+  input: NdviAnalyzeInput & { format: 'ndvi' | 's2' | 'diff' }
+): Promise<{ buffer: Buffer; filename: string }> {
+  const analysis = await runNdviAnalyze(input);
+  if (analysis.status !== 'ok') {
+    throw new Error(analysis.message || 'No valid Sentinel-2 pixels to export.');
+  }
+
+  const { width, height, bbox, ndvi, diff } = analysis.raster;
+  const [minLon, minLat, maxLon, maxLat] = bbox;
+  const pixelScaleX = (maxLon - minLon) / Math.max(1, width);
+  const pixelScaleY = (maxLat - minLat) / Math.max(1, height);
+
+  if (input.format === 'ndvi' || input.format === 'diff') {
+    const sourceArr = input.format === 'diff' && diff ? diff : ndvi;
+    const data = new Float32Array(width * height);
+    for (let i = 0; i < data.length; i++) {
+      data[i] = sourceArr[i] === null || sourceArr[i] === undefined ? Number.NaN : Number(sourceArr[i]);
+    }
+    const ab = await writeArrayBuffer(data, {
+      width,
+      height,
+      BitsPerSample: [32],
+      SampleFormat: [3],
+      SamplesPerPixel: 1,
+      ModelPixelScale: [pixelScaleX, pixelScaleY, 0],
+      ModelTiepoint: [0, 0, 0, minLon, maxLat, 0],
+      GeographicTypeGeoKey: 4326,
+    });
+    return {
+      buffer: Buffer.from(ab),
+      filename:
+        input.format === 'diff'
+          ? `ndvi_change_${analysis.meta.startDate}_${analysis.meta.endDate}.tif`
+          : `ndvi_${analysis.meta.startDate}_${analysis.meta.endDate}.tif`,
+    };
+  }
+
+  // format === 's2': 6-band Sentinel-2 GeoTIFF (B2, B3, B4, B8, B11, B12)
+  const scenes = await searchStacScenes(
+    bbox,
+    analysis.meta.startDate,
+    analysis.meta.endDate,
+    analysis.meta.maxCloud,
+    1
+  );
+  if (scenes.length === 0) {
+    throw new Error('No Sentinel-2 scene available for 6-band export.');
+  }
+  const feat = scenes[0];
+  const centerLon = (minLon + maxLon) / 2;
+  const centerLat = (minLat + maxLat) / 2;
+  const utm = getUtmProj(feat, centerLon, centerLat);
+  const [minX, minY] = proj4('EPSG:4326', utm, [minLon, minLat]);
+  const [maxX, maxY] = proj4('EPSG:4326', utm, [maxLon, maxLat]);
+  const utmBox: [number, number, number, number] = [minX, minY, maxX, maxY];
+
+  const bandHrefs = [
+    feat.assets.blue?.href,
+    feat.assets.green?.href,
+    feat.assets.red?.href,
+    feat.assets.nir?.href,
+    feat.assets.swir16?.href,
+    feat.assets.swir22?.href,
+  ];
+
+  const bandArrays = await Promise.all(
+    bandHrefs.map((href) =>
+      href
+        ? getTiff(href)
+            .then((t) => t.readRasters({ bbox: utmBox, width, height, resampleMethod: 'bilinear' }))
+            .then((r) => r[0] as ArrayLike<number>)
+        : Promise.resolve(null)
+    )
+  );
+
+  const numBands = 6;
+  const interleaved = new Float32Array(width * height * numBands);
+  for (let i = 0; i < width * height; i++) {
+    const inside = ndvi[i] !== null;
+    for (let b = 0; b < numBands; b++) {
+      const arr = bandArrays[b];
+      const val = inside && arr ? Number(arr[i]) : Number.NaN;
+      interleaved[i * numBands + b] = Number.isFinite(val) ? val : Number.NaN;
+    }
+  }
+
+  const ab = await writeArrayBuffer(interleaved, {
+    width,
+    height,
+    BitsPerSample: [32, 32, 32, 32, 32, 32],
+    SampleFormat: [3, 3, 3, 3, 3, 3],
+    SamplesPerPixel: 6,
+    ModelPixelScale: [pixelScaleX, pixelScaleY, 0],
+    ModelTiepoint: [0, 0, 0, minLon, maxLat, 0],
+    GeographicTypeGeoKey: 4326,
+  });
+
+  return {
+    buffer: Buffer.from(ab),
+    filename: `sentinel2_6band_${analysis.meta.startDate}_${analysis.meta.endDate}.tif`,
+  };
+}

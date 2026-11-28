@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { gzipSync } from 'node:zlib';
 import { runDraftPredict } from '../server/draftPredict.js';
 
 interface VercelLikeRequest extends IncomingMessage {
@@ -35,15 +36,27 @@ async function readJsonBody(req: VercelLikeRequest): Promise<Record<string, unkn
   return parsed as Record<string, unknown>;
 }
 
-function sendJson(res: ServerResponse, statusCode: number, payload: unknown): void {
+function sendJson(
+  req: VercelLikeRequest,
+  res: ServerResponse,
+  statusCode: number,
+  payload: unknown
+): void {
+  const jsonStr = JSON.stringify(payload);
   res.statusCode = statusCode;
   res.setHeader('Content-Type', 'application/json');
-  res.end(JSON.stringify(payload));
+  const acceptEncoding = String(req.headers['accept-encoding'] ?? '');
+  if (jsonStr.length > 32 * 1024 && acceptEncoding.includes('gzip')) {
+    res.setHeader('Content-Encoding', 'gzip');
+    res.end(gzipSync(Buffer.from(jsonStr, 'utf8')));
+    return;
+  }
+  res.end(jsonStr);
 }
 
 export default async function handler(req: VercelLikeRequest, res: ServerResponse): Promise<void> {
   if (req.method !== 'POST') {
-    sendJson(res, 405, { error: 'Method not allowed' });
+    sendJson(req, res, 405, { error: 'Method not allowed' });
     return;
   }
 
@@ -52,14 +65,14 @@ export default async function handler(req: VercelLikeRequest, res: ServerRespons
     const polygon = body.polygon as [number, number][] | undefined;
     const bbox = body.bbox as [number, number, number, number];
     const result = await runDraftPredict({ polygon, bbox });
-    sendJson(res, 200, result);
+    sendJson(req, res, 200, result);
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Prediction failed.';
     const isClientError =
-      msg.includes('exceeds 15,000 ha') ||
-      msg.includes('exceeds 2,500 ha') ||
+      msg.includes('200 km') ||
+      msg.includes('250,000 pixel') ||
       msg.includes('Invalid') ||
       msg.includes('positive area');
-    sendJson(res, isClientError ? 400 : 500, { error: msg });
+    sendJson(req, res, isClientError ? 400 : 500, { error: msg });
   }
 }

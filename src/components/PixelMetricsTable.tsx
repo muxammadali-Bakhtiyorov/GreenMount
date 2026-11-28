@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp } from 'lucide-react';
-import { RISK_COLORS, usesClassifierSchema } from '../lib/predictions';
+import { MAX_AREA_KM2, RISK_COLORS } from '../lib/predictions';
 import type { PredictionRecord, RiskLevel } from '../types/deforestation';
 
 interface PixelMetricsTableProps {
@@ -10,14 +10,7 @@ interface PixelMetricsTableProps {
   onSelectRecord: (record: PredictionRecord) => void;
 }
 
-type SortKey =
-  | 'lon'
-  | 'lat'
-  | 'ndvi2020'
-  | 'ndvi2025'
-  | 'qiyalik'
-  | 'predicted'
-  | 'risk_score';
+type SortKey = 'lon' | 'lat' | 'ndvi2020' | 'qiyalik' | 'predicted_label_lost' | 'risk_score';
 
 const MAX_DISPLAY_ROWS = 200;
 
@@ -31,27 +24,17 @@ export const PixelMetricsTable: React.FC<PixelMetricsTableProps> = ({
   const [sortKey, setSortKey] = useState<SortKey>('risk_score');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
 
-  const isClassifier = useMemo(() => usesClassifierSchema(records), [records]);
-
   const rows = useMemo(() => {
     if (isBlocked) return [];
-    const getSortValue = (r: PredictionRecord, key: SortKey): number => {
-      if (key === 'predicted') {
-        return isClassifier
-          ? (r.predicted_label_lost ?? (r.risk_score >= 50 ? 1 : 0))
-          : (r.predicted_ndvi_2030 ?? r.ndvi2025);
-      }
-      return r[key];
-    };
     return records
       .filter((r) => riskFilter === 'ALL' || r.risk_level === riskFilter)
       .sort((a, b) => {
-        const av = getSortValue(a, sortKey);
-        const bv = getSortValue(b, sortKey);
+        const av = a[sortKey];
+        const bv = b[sortKey];
         return sortDir === 'asc' ? av - bv : bv - av;
       })
       .slice(0, MAX_DISPLAY_ROWS);
-  }, [records, isBlocked, isClassifier, riskFilter, sortKey, sortDir]);
+  }, [records, isBlocked, riskFilter, sortKey, sortDir]);
 
   const handleSort = (key: SortKey) => {
     if (sortKey === key) {
@@ -75,11 +58,11 @@ export const PixelMetricsTable: React.FC<PixelMetricsTableProps> = ({
     <section className="bg-white border border-slate-200 rounded-md overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 border-b border-slate-200 bg-slate-50/70">
         <div className="flex items-center gap-3 text-xs">
-          <h2 className="font-semibold text-slate-900">Prediction Results</h2>
+          <h2 className="font-semibold text-slate-900">Pixel Risk Ranking</h2>
           <span className="font-mono text-slate-500">
             {isBlocked
-              ? 'Area blocked (> 15,000 ha)'
-              : `Showing ${rows.length} of ${records.length} points (max ${MAX_DISPLAY_ROWS})`}
+              ? `Area blocked (> ${MAX_AREA_KM2} km² / 250,000 px)`
+              : `Showing ${rows.length} of ${records.length} pixels (max ${MAX_DISPLAY_ROWS})`}
           </span>
         </div>
 
@@ -110,9 +93,8 @@ export const PixelMetricsTable: React.FC<PixelMetricsTableProps> = ({
                   ['lon', 'lon'],
                   ['lat', 'lat'],
                   ['ndvi2020', 'ndvi2020'],
-                  ['ndvi2025', 'ndvi2025'],
                   ['qiyalik', 'qiyalik'],
-                  ['predicted', isClassifier ? 'predicted_label_lost' : 'predicted_ndvi_2030'],
+                  ['predicted_label_lost', 'predicted_label_lost'],
                   ['risk_score', 'risk_score'],
                 ] as [SortKey, string][]
               ).map(([key, label]) => (
@@ -133,14 +115,14 @@ export const PixelMetricsTable: React.FC<PixelMetricsTableProps> = ({
           <tbody className="divide-y divide-slate-100 font-mono">
             {isBlocked ? (
               <tr>
-                <td colSpan={8} className="py-6 text-center font-sans text-slate-500">
-                  Drawn area exceeds 15,000 ha limit. Draw a smaller box or polygon.
+                <td colSpan={7} className="py-6 text-center font-sans text-slate-500">
+                  Drawn area exceeds the {MAX_AREA_KM2} km² or 250,000 pixel limit. Draw a smaller box or polygon.
                 </td>
               </tr>
             ) : rows.length === 0 ? (
               <tr>
-                <td colSpan={8} className="py-6 text-center font-sans text-slate-500">
-                  No prediction points in the active region. Draw a box/polygon or load an ML CSV/JSON file.
+                <td colSpan={7} className="py-6 text-center font-sans text-slate-500">
+                  No scored pixels yet. Draw a box or polygon on the map, or load a CSV/GeoJSON file.
                 </td>
               </tr>
             ) : (
@@ -159,18 +141,11 @@ export const PixelMetricsTable: React.FC<PixelMetricsTableProps> = ({
                     <td className="py-1.5 px-3 text-right text-slate-700">
                       {r.ndvi2020.toFixed(4)}
                     </td>
-                    <td className="py-1.5 px-3 text-right text-slate-900 font-medium">
-                      {r.ndvi2025.toFixed(4)}
-                    </td>
                     <td className="py-1.5 px-3 text-right text-slate-700">
                       {r.qiyalik.toFixed(2)}
                     </td>
                     <td className="py-1.5 px-3 text-right text-slate-900">
-                      {isClassifier
-                        ? r.predicted_label_lost === 1
-                          ? '1 (lost)'
-                          : '0 (stable)'
-                        : (r.predicted_ndvi_2030 ?? r.ndvi2025).toFixed(4)}
+                      {r.predicted_label_lost === 1 ? '1' : '0'}
                     </td>
                     <td className="py-1.5 px-3 text-right font-semibold text-slate-900">
                       {r.risk_score.toFixed(2)}

@@ -1,75 +1,51 @@
-import fs from 'node:fs';
-import { createRequire } from 'node:module';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { fromUrl, type GeoTIFF } from 'geotiff';
 import proj4 from 'proj4';
-import { predictProbability, type GbdtModelArtifact } from './gbdt.js';
+import { fetchGeeGridPixels, hasGeeCredentials } from './geeClient.js';
+import {
+  MODEL_INFO,
+  scorePixels,
+  type CellFeature,
+  type RawPixelRow,
+  type RiskSummary,
+  type ScoredPixelRow,
+} from './risk_model.js';
 
 export interface DraftPredictInput {
   polygon?: [number, number][];
   bbox: [number, number, number, number]; // [minLon, minLat, maxLon, maxLat]
 }
 
-export interface ScoredPixel {
-  lon: number;
-  lat: number;
-  ndvi2020: number;
-  ndvi2025: number;
-  qiyalik: number;
-  predicted_label_lost: number;
-  risk_score: number;
-  risk_level: 'High' | 'Medium' | 'Low';
-  out_of_range?: boolean;
-}
-
-export interface ChoroplethCellFeature {
-  type: 'Feature';
-  geometry: {
-    type: 'Polygon';
-    coordinates: [number, number][][];
-  };
-  properties: {
-    risk_score: number;
-    risk_level: 'High' | 'Medium' | 'Low';
-    n_pixels: number;
-    share_high: number;
-    out_of_range_share: number;
-    rank_pct: number;
-    median_ndvi2020: number;
-  };
-}
+export type CompactPixelTuple = [
+  number, // lon
+  number, // lat
+  number, // ndvi2020
+  number, // qiyalik
+  number, // predicted_label_lost
+  number, // risk_score
+  0 | 1 | 2, // risk_level: 0=Low, 1=Medium, 2=High
+  0 | 1 // out_of_range
+];
 
 export interface DraftPredictResponse {
-  predictions: ScoredPixel[];
+  status: 'ok' | 'empty';
+  summary: RiskSummary;
   cells: {
     type: 'FeatureCollection';
-    features: ChoroplethCellFeature[];
+    features: CellFeature[];
   };
-  summary: {
-    status: 'ok' | 'empty';
-    input_rows: number;
-    valid_rows: number;
-    masked_nonvegetated_or_water: number;
-    scored_rows: number;
-    cells: number;
-    cells_dropped_too_few_pixels: number;
-    share_high: number;
-    out_of_range_share: number;
-    cell_deg: number;
-    model: string;
-    warnings: string[];
-    message?: string;
-  };
+  pixels?: ScoredPixelRow[];
+  pixelsCompact?: CompactPixelTuple[];
+  cached?: boolean;
   context: {
-    source: 'live-arslanbob-ml';
+    source: 'google-earth-engine' | 'sentinel2-2020-median-cog';
+    scaleM: number;
+    areaKm2: number;
     areaHa: number;
+    gridWidth: number;
+    gridHeight: number;
     totalSampled: number;
-    maskedNonForestWater: number;
-    tile2020: string;
-    tile2025: string;
-    modelTrainedOn: GbdtModelArtifact['trainedOn'];
-    message?: string;
+    scenesUsed: string[];
+    modelInfo: typeof MODEL_INFO;
   };
 }
 
@@ -80,54 +56,31 @@ interface StacFeature {
     'eo:cloud_cover': number;
     'proj:code'?: string;
     'proj:epsg'?: number;
+    'grid:code'?: string;
   };
   assets: {
     green?: { href: string };
     red?: { href: string };
     nir?: { href: string };
-    scl?: { href: string };
   };
 }
 
 const EARTH_RADIUS_M = 6378137;
 const DEG_TO_RAD = Math.PI / 180;
-const BLOCK_AREA_HA = 15000;
-const RISK_HIGH = 66.67;
-const RISK_MEDIUM = 33.33;
-const FAR_DEG = 0.25;
+export const MAX_AREA_KM2 = 200;
+export const MAX_AREA_HA = MAX_AREA_KM2 * 100; // 20,000 ha
+export const MAX_PIXELS = 250_000;
+const SCALE_M = 30;
+const INLINE_PIXELS_LIMIT = 12_000;
 
-let cachedModel: GbdtModelArtifact | null = null;
 const tiffCache = new Map<string, Promise<GeoTIFF>>();
-const stacCache = new Map<string, StacFeature>();
-
-function getModel(): GbdtModelArtifact {
-  if (!cachedModel) {
-    try {
-      const require = createRequire(import.meta.url);
-      cachedModel = require('./arslanbob_model.json') as GbdtModelArtifact;
-      return cachedModel;
-    } catch {
-      const localDir = path.dirname(fileURLToPath(import.meta.url));
-      const candidates = [
-        path.resolve(localDir, 'arslanbob_model.json'),
-        path.resolve(process.cwd(), 'server/arslanbob_model.json'),
-      ];
-      for (const candidate of candidates) {
-        if (fs.existsSync(candidate)) {
-          cachedModel = JSON.parse(fs.readFileSync(candidate, 'utf8')) as GbdtModelArtifact;
-          return cachedModel;
-        }
-      }
-      throw new Error('Could not locate server/arslanbob_model.json');
-    }
-  }
-  return cachedModel;
-}
+const stacCache = new Map<string, StacFeature[]>();
+const areaResultCache = new Map<string, DraftPredictResponse>();
 
 function getTiff(url: string): Promise<GeoTIFF> {
   let p = tiffCache.get(url);
   if (!p) {
-    if (tiffCache.size > 40) {
+    if (tiffCache.size > 48) {
       const oldestKey = tiffCache.keys().next().value;
       if (oldestKey) tiffCache.delete(oldestKey);
     }
@@ -138,6 +91,15 @@ function getTiff(url: string): Promise<GeoTIFF> {
     tiffCache.set(url, p);
   }
   return p;
+}
+
+function buildAreaCacheKey(
+  bbox: [number, number, number, number],
+  ring: [number, number][]
+): string {
+  const bKey = bbox.map((v) => v.toFixed(5)).join(',');
+  const rKey = ring.map(([lon, lat]) => `${lon.toFixed(5)},${lat.toFixed(5)}`).join(';');
+  return `${hasGeeCredentials() ? 'gee' : 'cog'}|${bKey}|${rKey}`;
 }
 
 function computeGeodesicAreaHa(coords: [number, number][]): number {
@@ -172,160 +134,35 @@ function pointInRing(lon: number, lat: number, ring: [number, number][]): boolea
   return inside;
 }
 
-function distanceToBoxes(
-  lon: number,
-  lat: number,
-  boxes: Record<string, [number, number, number, number]> | undefined
-): number {
-  if (!boxes) return 0;
-  let best = Infinity;
-  for (const [x0, y0, x1, y1] of Object.values(boxes)) {
-    const dx = Math.max(x0 - lon, 0, lon - x1);
-    const dy = Math.max(y0 - lat, 0, lat - y1);
-    best = Math.min(best, Math.hypot(dx, dy));
-  }
-  return Number.isFinite(best) ? best : 0;
+function medianOf(arr: number[]): number {
+  const n = arr.length;
+  if (n === 0) return NaN;
+  if (n === 1) return arr[0];
+  if (n === 2) return (arr[0] + arr[1]) / 2;
+  arr.sort((a, b) => a - b);
+  const mid = n >> 1;
+  return n % 2 === 1 ? arr[mid] : (arr[mid - 1] + arr[mid]) / 2;
 }
 
-function riskLevelForScore(score: number): 'High' | 'Medium' | 'Low' {
-  if (score >= RISK_HIGH) return 'High';
-  if (score >= RISK_MEDIUM) return 'Medium';
-  return 'Low';
-}
+async function findSummer2020Scenes(
+  bbox: [number, number, number, number]
+): Promise<StacFeature[]> {
+  const key = bbox.map((v) => v.toFixed(2)).join(':');
+  const cached = stacCache.get(key);
+  if (cached) return cached;
 
-function buildCellsGeoJson(
-  pixels: ScoredPixel[],
-  cellDeg: number,
-  minPoints: number
-): { fc: { type: 'FeatureCollection'; features: ChoroplethCellFeature[] }; dropped: number } {
-  const buckets = new Map<
-    string,
-    {
-      cx: number;
-      cy: number;
-      scores: number[];
-      highCount: number;
-      oodCount: number;
-      ndvi2020s: number[];
-    }
-  >();
-
-  for (const p of pixels) {
-    const cx = Math.floor(p.lon / cellDeg);
-    const cy = Math.floor(p.lat / cellDeg);
-    const key = `${cx}:${cy}`;
-    let b = buckets.get(key);
-    if (!b) {
-      b = { cx, cy, scores: [], highCount: 0, oodCount: 0, ndvi2020s: [] };
-      buckets.set(key, b);
-    }
-    b.scores.push(p.risk_score);
-    if (p.risk_level === 'High') b.highCount++;
-    if (p.out_of_range) b.oodCount++;
-    b.ndvi2020s.push(p.ndvi2020);
-  }
-
-  let dropped = 0;
-  const kept: Array<{
-    cx: number;
-    cy: number;
-    meanScore: number;
-    n: number;
-    shareHigh: number;
-    oodShare: number;
-    medianNdvi2020: number;
-  }> = [];
-
-  for (const b of buckets.values()) {
-    if (b.scores.length < minPoints) {
-      dropped++;
-      continue;
-    }
-    const n = b.scores.length;
-    const meanScore = b.scores.reduce((a, c) => a + c, 0) / n;
-    const sortedNdvi = b.ndvi2020s.slice().sort((a, c) => a - c);
-    const medianNdvi2020 = sortedNdvi[Math.floor(sortedNdvi.length / 2)];
-    kept.push({
-      cx: b.cx,
-      cy: b.cy,
-      meanScore,
-      n,
-      shareHigh: b.highCount / n,
-      oodShare: b.oodCount / n,
-      medianNdvi2020,
-    });
-  }
-
-  // Fallback to minPoints=1 if filtering dropped every single bucket
-  if (kept.length === 0 && pixels.length > 0 && minPoints > 1) {
-    return buildCellsGeoJson(pixels, cellDeg, 1);
-  }
-
-  const sortedScores = kept.map((k) => k.meanScore).sort((a, b) => a - b);
-  const rankPctFor = (score: number): number => {
-    if (sortedScores.length <= 1) return 1;
-    let leCount = 0;
-    for (const s of sortedScores) {
-      if (s <= score) leCount++;
-    }
-    return Number((leCount / sortedScores.length).toFixed(3));
-  };
-
-  const features: ChoroplethCellFeature[] = kept.map((k) => {
-    const x0 = Number((k.cx * cellDeg).toFixed(6));
-    const y0 = Number((k.cy * cellDeg).toFixed(6));
-    const x1 = Number(((k.cx + 1) * cellDeg).toFixed(6));
-    const y1 = Number(((k.cy + 1) * cellDeg).toFixed(6));
-    const score = Number(k.meanScore.toFixed(1));
-    return {
-      type: 'Feature',
-      geometry: {
-        type: 'Polygon',
-        coordinates: [
-          [
-            [x0, y0],
-            [x1, y0],
-            [x1, y1],
-            [x0, y1],
-            [x0, y0],
-          ],
-        ],
-      },
-      properties: {
-        risk_score: score,
-        risk_level: riskLevelForScore(score),
-        n_pixels: k.n,
-        share_high: Number(k.shareHigh.toFixed(3)),
-        out_of_range_share: Number(k.oodShare.toFixed(3)),
-        rank_pct: rankPctFor(k.meanScore),
-        median_ndvi2020: Number(k.medianNdvi2020.toFixed(3)),
-      },
-    };
-  });
-
-  return { fc: { type: 'FeatureCollection', features }, dropped };
-}
-
-async function findCleanSummerTile(
-  bbox: [number, number, number, number],
-  year: number
-): Promise<StacFeature> {
-  const centerLon = ((bbox[0] + bbox[2]) / 2).toFixed(2);
-  const centerLat = ((bbox[1] + bbox[3]) / 2).toFixed(2);
-  const cacheKey = `${year}:${centerLon}:${centerLat}`;
-  const hit = stacCache.get(cacheKey);
-  if (hit) return hit;
-
-  for (const maxCloud of [15, 40, 80]) {
+  // Match arslanbobtahlil_hybrid_app.js:
+  // COPERNICUS/S2_SR_HARMONIZED, 2020-06-01 to 2020-09-30, CLOUDY_PIXEL_PERCENTAGE < 20
+  for (const maxCloud of [20, 45]) {
     const resp = await fetch('https://earth-search.aws.element84.com/v1/search', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         collections: ['sentinel-2-l2a'],
         bbox,
-        datetime: `${year}-06-01T00:00:00Z/${year}-09-20T23:59:59Z`,
+        datetime: '2020-06-01T00:00:00Z/2020-09-30T23:59:59Z',
         query: { 'eo:cloud_cover': { lt: maxCloud } },
-        limit: 8,
+        limit: 16,
       }),
     });
     if (!resp.ok) {
@@ -336,20 +173,32 @@ async function findCleanSummerTile(
       (f) => f.assets?.red?.href && f.assets?.nir?.href && f.assets?.green?.href
     );
     if (candidates.length > 0) {
+      // Pick up to 3 cleanest distinct-date scenes for fast, genuine summer 2020 median
       candidates.sort(
         (a, b) => (a.properties['eo:cloud_cover'] ?? 100) - (b.properties['eo:cloud_cover'] ?? 100)
       );
-      const chosen = candidates[0];
-      if (stacCache.size > 60) {
-        const oldestKey = stacCache.keys().next().value;
-        if (oldestKey) stacCache.delete(oldestKey);
+      const selected: StacFeature[] = [];
+      const seenDates = new Set<string>();
+      for (const c of candidates) {
+        const day = c.properties.datetime.slice(0, 10);
+        if (!seenDates.has(day)) {
+          seenDates.add(day);
+          selected.push(c);
+          if (selected.length >= 3) break;
+        }
       }
-      stacCache.set(cacheKey, chosen);
-      return chosen;
+      if (selected.length === 0) selected.push(candidates[0]);
+
+      if (stacCache.size > 40) {
+        const oldest = stacCache.keys().next().value;
+        if (oldest) stacCache.delete(oldest);
+      }
+      stacCache.set(key, selected);
+      return selected;
     }
   }
 
-  throw new Error(`No cloud-clear Sentinel-2 L2A imagery found for ${year} over this region.`);
+  throw new Error('No cloud-clear Sentinel-2 L2A imagery found for Summer 2020 over this area.');
 }
 
 function getUtmProj(feat: StacFeature, lon: number, lat: number): string {
@@ -367,9 +216,7 @@ function getUtmProj(feat: StacFeature, lon: number, lat: number): string {
   return `+proj=utm +zone=${zone}${lat < 0 ? ' +south' : ''} +datum=WGS84 +units=m +no_defs`;
 }
 
-function buildCopernicusDemUrl(lat: number, lon: number): string {
-  const latFloor = Math.floor(lat);
-  const lonFloor = Math.floor(lon);
+function buildCopernicusDemUrl(latFloor: number, lonFloor: number): string {
   const ns = latFloor >= 0 ? 'N' : 'S';
   const ew = lonFloor >= 0 ? 'E' : 'W';
   const latStr = String(Math.abs(latFloor)).padStart(2, '0');
@@ -384,11 +231,14 @@ async function readElevationGrid(
   height: number
 ): Promise<Float32Array> {
   const [minLon, minLat, maxLon, maxLat] = bbox;
-  const centerLat = (minLat + maxLat) / 2;
-  const centerLon = (minLon + maxLon) / 2;
-  const demUrl = buildCopernicusDemUrl(centerLat, centerLon);
+  const latMinFloor = Math.floor(minLat);
+  const latMaxFloor = Math.floor(maxLat - 1e-9);
+  const lonMinFloor = Math.floor(minLon);
+  const lonMaxFloor = Math.floor(maxLon - 1e-9);
 
-  try {
+  // Fast path: bbox lies inside a single 1°x1° DEM tile
+  if (latMinFloor === latMaxFloor && lonMinFloor === lonMaxFloor) {
+    const demUrl = buildCopernicusDemUrl(latMinFloor, lonMinFloor);
     const demTiff = await getTiff(demUrl);
     const ras = await demTiff.readRasters({
       bbox: [minLon, minLat, maxLon, maxLat],
@@ -403,58 +253,166 @@ async function readElevationGrid(
       out[i] = Number.isFinite(val) ? val : 0;
     }
     return out;
-  } catch {
-    const lats: string[] = [];
-    const lons: string[] = [];
-    const stepR = Math.max(1, Math.floor(height / 8));
-    const stepC = Math.max(1, Math.floor(width / 8));
-    const sampleCoords: { r: number; c: number }[] = [];
-    for (let r = 0; r < height; r += stepR) {
-      const lat = maxLat - ((r + 0.5) / height) * (maxLat - minLat);
-      for (let c = 0; c < width; c += stepC) {
-        const lon = minLon + ((c + 0.5) / width) * (maxLon - minLon);
-        lats.push(lat.toFixed(5));
-        lons.push(lon.toFixed(5));
-        sampleCoords.push({ r, c });
-      }
-    }
-    const resp = await fetch(
-      `https://api.open-meteo.com/v1/elevation?latitude=${lats.join(',')}&longitude=${lons.join(',')}`
-    );
-    const out = new Float32Array(width * height);
-    if (!resp.ok) return out;
-    const j = (await resp.json()) as { elevation?: number[] };
-    const elevs = j.elevation ?? [];
-    for (let r = 0; r < height; r++) {
-      for (let c = 0; c < width; c++) {
-        let bestD = Infinity;
-        let bestZ = 0;
-        for (let k = 0; k < sampleCoords.length; k++) {
-          const d = Math.abs(sampleCoords[k].r - r) + Math.abs(sampleCoords[k].c - c);
-          if (d < bestD) {
-            bestD = d;
-            bestZ = elevs[k] ?? 0;
-          }
-        }
-        out[r * width + c] = bestZ;
-      }
-    }
-    return out;
   }
+
+  // Multi-tile path: mosaic across 1° tile edges
+  const out = new Float32Array(width * height);
+  const tileCoords: Array<{ latF: number; lonF: number }> = [];
+  for (let lf = latMinFloor; lf <= latMaxFloor; lf++) {
+    for (let xf = lonMinFloor; xf <= lonMaxFloor; xf++) {
+      tileCoords.push({ latF: lf, lonF: xf });
+    }
+  }
+
+  await Promise.all(
+    tileCoords.map(async ({ latF, lonF }) => {
+      const subMinLon = Math.max(minLon, lonF);
+      const subMaxLon = Math.min(maxLon, lonF + 1);
+      const subMinLat = Math.max(minLat, latF);
+      const subMaxLat = Math.min(maxLat, latF + 1);
+      const cStart = Math.max(0, Math.floor(((subMinLon - minLon) / (maxLon - minLon)) * width));
+      const cEnd = Math.min(width, Math.ceil(((subMaxLon - minLon) / (maxLon - minLon)) * width));
+      const rStart = Math.max(0, Math.floor(((maxLat - subMaxLat) / (maxLat - minLat)) * height));
+      const rEnd = Math.min(height, Math.ceil(((maxLat - subMinLat) / (maxLat - minLat)) * height));
+      const subW = Math.max(1, cEnd - cStart);
+      const subH = Math.max(1, rEnd - rStart);
+
+      const demTiff = await getTiff(buildCopernicusDemUrl(latF, lonF));
+      const ras = await demTiff.readRasters({
+        bbox: [subMinLon, subMinLat, subMaxLon, subMaxLat],
+        width: subW,
+        height: subH,
+        resampleMethod: 'bilinear',
+      });
+      const band = ras[0] as ArrayLike<number>;
+      for (let sr = 0; sr < subH && rStart + sr < height; sr++) {
+        for (let sc = 0; sc < subW && cStart + sc < width; sc++) {
+          const val = Number(band[sr * subW + sc]);
+          out[(rStart + sr) * width + (cStart + sc)] = Number.isFinite(val) ? val : 0;
+        }
+      }
+    })
+  );
+
+  return out;
 }
 
-function isBadScl(sclValue: number | undefined): boolean {
-  if (sclValue === undefined || !Number.isFinite(sclValue)) return false;
-  return (
-    sclValue === 0 ||
-    sclValue === 1 ||
-    sclValue === 3 ||
-    sclValue === 6 ||
-    sclValue === 8 ||
-    sclValue === 9 ||
-    sclValue === 10 ||
-    sclValue === 11
-  );
+async function fetchStacCogGridPixels(
+  ring: [number, number][],
+  bbox: [number, number, number, number],
+  width: number,
+  height: number,
+  spanLonM: number,
+  spanLatM: number
+): Promise<{ rows: RawPixelRow[]; scenesUsed: string[] }> {
+  const [minLon, minLat, maxLon, maxLat] = bbox;
+  const centerLon = (minLon + maxLon) / 2;
+  const centerLat = (minLat + maxLat) / 2;
+
+  const scenes = await findSummer2020Scenes(bbox);
+  const [elev, ...sceneBands] = await Promise.all([
+    readElevationGrid(bbox, width, height),
+    ...scenes.map(async (feat) => {
+      const utm = getUtmProj(feat, centerLon, centerLat);
+      const [minX, minY] = proj4('EPSG:4326', utm, [minLon, minLat]);
+      const [maxX, maxY] = proj4('EPSG:4326', utm, [maxLon, maxLat]);
+      const utmBox: [number, number, number, number] = [minX, minY, maxX, maxY];
+
+      const [gRas, rRas, nRas] = await Promise.all([
+        getTiff(feat.assets.green!.href).then((t) =>
+          t.readRasters({ bbox: utmBox, width, height, resampleMethod: 'bilinear' })
+        ),
+        getTiff(feat.assets.red!.href).then((t) =>
+          t.readRasters({ bbox: utmBox, width, height, resampleMethod: 'bilinear' })
+        ),
+        getTiff(feat.assets.nir!.href).then((t) =>
+          t.readRasters({ bbox: utmBox, width, height, resampleMethod: 'bilinear' })
+        ),
+      ]);
+
+      return {
+        id: feat.id,
+        g: gRas[0] as ArrayLike<number>,
+        r: rRas[0] as ArrayLike<number>,
+        n: nRas[0] as ArrayLike<number>,
+      };
+    }),
+  ]);
+
+  const dxM = spanLonM / width;
+  const dyM = spanLatM / height;
+  const rows: RawPixelRow[] = [];
+
+  for (let row = 0; row < height; row++) {
+    const lat = maxLat - ((row + 0.5) / height) * (maxLat - minLat);
+    const rPrev = Math.max(0, row - 1);
+    const rNext = Math.min(height - 1, row + 1);
+    const spanY = Math.max(1, rNext - rPrev) * dyM;
+
+    for (let col = 0; col < width; col++) {
+      const lon = minLon + ((col + 0.5) / width) * (maxLon - minLon);
+      if (!pointInRing(lon, lat, ring)) continue;
+
+      const idx = row * width + col;
+      const ndvis: number[] = [];
+      const ndwis: number[] = [];
+
+      for (const s of sceneBands) {
+        const green = Number(s.g[idx]);
+        const red = Number(s.r[idx]);
+        const nir = Number(s.n[idx]);
+        if (
+          Number.isFinite(green) &&
+          Number.isFinite(red) &&
+          Number.isFinite(nir) &&
+          green > 0 &&
+          red > 0 &&
+          nir > 0 &&
+          nir + red > 0 &&
+          green + nir > 0
+        ) {
+          ndvis.push(Math.max(-1, Math.min(1, (nir - red) / (nir + red))));
+          ndwis.push(Math.max(-1, Math.min(1, (green - nir) / (green + nir))));
+        }
+      }
+
+      if (ndvis.length === 0) continue;
+
+      const cPrev = Math.max(0, col - 1);
+      const cNext = Math.min(width - 1, col + 1);
+      const spanX = Math.max(1, cNext - cPrev) * dxM;
+
+      const dzdx = (elev[row * width + cNext] - elev[row * width + cPrev]) / spanX;
+      const dzdy = (elev[rNext * width + col] - elev[rPrev * width + col]) / spanY;
+      const qiyalik = Math.atan(Math.sqrt(dzdx * dzdx + dzdy * dzdy)) * (180 / Math.PI);
+
+      rows.push({
+        lon: Number(lon.toFixed(6)),
+        lat: Number(lat.toFixed(6)),
+        ndvi2020: Number(medianOf(ndvis).toFixed(5)),
+        ndwi: Number(medianOf(ndwis).toFixed(5)),
+        qiyalik: Number(qiyalik.toFixed(3)),
+      });
+    }
+  }
+
+  return {
+    rows,
+    scenesUsed: sceneBands.map((s) => s.id),
+  };
+}
+
+function encodePixelsCompact(pixels: ScoredPixelRow[]): CompactPixelTuple[] {
+  return pixels.map((p) => [
+    p.lon,
+    p.lat,
+    p.ndvi2020,
+    p.qiyalik,
+    p.predicted_label_lost,
+    p.risk_score,
+    p.risk_level === 'High' ? 2 : p.risk_level === 'Medium' ? 1 : 0,
+    p.out_of_range ? 1 : 0,
+  ]);
 }
 
 export async function runDraftPredict(input: DraftPredictInput): Promise<DraftPredictResponse> {
@@ -476,251 +434,106 @@ export async function runDraftPredict(input: DraftPredictInput): Promise<DraftPr
           [maxLon, maxLat],
           [maxLon, minLat],
         ];
+
   const areaHa = computeGeodesicAreaHa(ring);
-  if (areaHa > BLOCK_AREA_HA) {
-    throw new Error(`Drawn area (${areaHa.toFixed(1)} ha) exceeds 15,000 ha limit.`);
+  const areaKm2 = areaHa / 100;
+  if (areaKm2 > MAX_AREA_KM2) {
+    throw new Error(
+      `Drawn area (${areaKm2.toFixed(1)} km²) exceeds the ${MAX_AREA_KM2} km² limit. Draw a smaller box or polygon.`
+    );
   }
 
-  const centerLon = (minLon + maxLon) / 2;
+  const cacheKey = buildAreaCacheKey(bbox, ring);
+  const cachedHit = areaResultCache.get(cacheKey);
+  if (cachedHit) {
+    return { ...cachedHit, cached: true };
+  }
+
   const centerLat = (minLat + maxLat) / 2;
   const spanLonM = (maxLon - minLon) * 111320 * Math.cos(centerLat * DEG_TO_RAD);
   const spanLatM = (maxLat - minLat) * 110540;
-  const aspect = Math.max(0.25, Math.min(4, spanLonM / Math.max(1, spanLatM)));
+  const width = Math.max(1, Math.round(spanLonM / SCALE_M));
+  const height = Math.max(1, Math.round(spanLatM / SCALE_M));
 
-  const targetSamples = 900;
-  const width = Math.max(16, Math.min(42, Math.round(Math.sqrt(targetSamples * aspect))));
-  const height = Math.max(16, Math.min(42, Math.round(targetSamples / width)));
-
-  const model = getModel();
-  const ndviMin = model.masks?.ndvi2020_min ?? 0.3;
-  const ndwiMax = model.masks?.ndwi_max ?? 0.0;
-  const ranges = model.train_ranges_p01_p99;
-
-  const [tile2020, tile2025] = await Promise.all([
-    findCleanSummerTile(bbox, 2020),
-    findCleanSummerTile(bbox, 2025),
-  ]);
-
-  const utm2020 = getUtmProj(tile2020, centerLon, centerLat);
-  const utm2025 = getUtmProj(tile2025, centerLon, centerLat);
-
-  const [minX20, minY20] = proj4('EPSG:4326', utm2020, [minLon, minLat]);
-  const [maxX20, maxY20] = proj4('EPSG:4326', utm2020, [maxLon, maxLat]);
-  const [minX25, minY25] = proj4('EPSG:4326', utm2025, [minLon, minLat]);
-  const [maxX25, maxY25] = proj4('EPSG:4326', utm2025, [maxLon, maxLat]);
-
-  const readBand = async (
-    url: string | undefined,
-    box: [number, number, number, number],
-    bilinear = true
-  ) => {
-    if (!url) return null;
-    const tiff = await getTiff(url);
-    const ras = await tiff.readRasters({
-      bbox: box,
-      width,
-      height,
-      resampleMethod: bilinear ? 'bilinear' : 'nearest',
-    });
-    return ras[0] as ArrayLike<number>;
-  };
-
-  const [g20, r20, n20, scl20, r25, n25, scl25, elev] = await Promise.all([
-    readBand(tile2020.assets.green?.href, [minX20, minY20, maxX20, maxY20], true),
-    readBand(tile2020.assets.red?.href, [minX20, minY20, maxX20, maxY20], true),
-    readBand(tile2020.assets.nir?.href, [minX20, minY20, maxX20, maxY20], true),
-    readBand(tile2020.assets.scl?.href, [minX20, minY20, maxX20, maxY20], false),
-    readBand(tile2025.assets.red?.href, [minX25, minY25, maxX25, maxY25], true),
-    readBand(tile2025.assets.nir?.href, [minX25, minY25, maxX25, maxY25], true),
-    readBand(tile2025.assets.scl?.href, [minX25, minY25, maxX25, maxY25], false),
-    readElevationGrid(bbox, width, height),
-  ]);
-
-  if (!g20 || !r20 || !n20 || !r25 || !n25) {
-    throw new Error('Sentinel-2 spectral bands unavailable for this bounding box.');
-  }
-
-  const dxM = spanLonM / width;
-  const dyM = spanLatM / height;
-
-  const predictions: ScoredPixel[] = [];
-  let totalSampled = 0;
-  let maskedNonForestWater = 0;
-  let oodCount = 0;
-
-  for (let row = 0; row < height; row++) {
-    const lat = maxLat - ((row + 0.5) / height) * (maxLat - minLat);
-    const rPrev = Math.max(0, row - 1);
-    const rNext = Math.min(height - 1, row + 1);
-    const spanY = Math.max(1, rNext - rPrev) * dyM;
-
-    for (let col = 0; col < width; col++) {
-      const lon = minLon + ((col + 0.5) / width) * (maxLon - minLon);
-      if (!pointInRing(lon, lat, ring)) continue;
-
-      totalSampled++;
-      const idx = row * width + col;
-
-      const s20 = scl20 ? Number(scl20[idx]) : undefined;
-      const s25 = scl25 ? Number(scl25[idx]) : undefined;
-      if (isBadScl(s20) || isBadScl(s25)) {
-        maskedNonForestWater++;
-        continue;
+  let insideGridPixels = width * height;
+  if (Array.isArray(polygon) && polygon.length >= 3 && insideGridPixels > MAX_PIXELS) {
+    let count = 0;
+    for (let r = 0; r < height; r++) {
+      const lat = maxLat - ((r + 0.5) / height) * (maxLat - minLat);
+      for (let c = 0; c < width; c++) {
+        const lon = minLon + ((c + 0.5) / width) * (maxLon - minLon);
+        if (pointInRing(lon, lat, ring)) {
+          count++;
+          if (count > MAX_PIXELS) break;
+        }
       }
-
-      const green20 = Number(g20[idx]);
-      const red20 = Number(r20[idx]);
-      const nir20 = Number(n20[idx]);
-      const red25 = Number(r25[idx]);
-      const nir25 = Number(n25[idx]);
-
-      if (
-        green20 + nir20 <= 0 ||
-        nir20 + red20 <= 0 ||
-        nir25 + red25 <= 0 ||
-        red20 <= 0 ||
-        nir20 <= 0 ||
-        red25 <= 0 ||
-        nir25 <= 0
-      ) {
-        maskedNonForestWater++;
-        continue;
-      }
-
-      const ndvi2020 = Math.max(-1, Math.min(1, (nir20 - red20) / (nir20 + red20)));
-      const ndwi = Math.max(-1, Math.min(1, (green20 - nir20) / (green20 + nir20)));
-      const ndvi2025 = Math.max(-1, Math.min(1, (nir25 - red25) / (nir25 + red25)));
-
-      if (ndvi2020 < ndviMin || ndwi > ndwiMax) {
-        maskedNonForestWater++;
-        continue;
-      }
-
-      const cPrev = Math.max(0, col - 1);
-      const cNext = Math.min(width - 1, col + 1);
-      const spanX = Math.max(1, cNext - cPrev) * dxM;
-
-      const dzdx = (elev[row * width + cNext] - elev[row * width + cPrev]) / spanX;
-      const dzdy = (elev[rNext * width + col] - elev[rPrev * width + col]) / spanY;
-      const qiyalik = Math.atan(Math.sqrt(dzdx * dzdx + dzdy * dzdy)) * (180 / Math.PI);
-
-      const prob = predictProbability(model, [ndvi2020, ndwi, qiyalik]);
-      const riskScore = Math.round(prob * 10000) / 100;
-      const predictedLabelLost = prob >= 0.5 ? 1 : 0;
-      const riskLevel = riskLevelForScore(riskScore);
-
-      let outOfRange = false;
-      if (ranges) {
-        outOfRange =
-          ndvi2020 < ranges.ndvi2020[0] ||
-          ndvi2020 > ranges.ndvi2020[1] ||
-          ndwi < ranges.ndwi[0] ||
-          ndwi > ranges.ndwi[1] ||
-          qiyalik < ranges.qiyalik[0] ||
-          qiyalik > ranges.qiyalik[1];
-      }
-      if (outOfRange) oodCount++;
-
-      predictions.push({
-        lon: Number(lon.toFixed(6)),
-        lat: Number(lat.toFixed(6)),
-        ndvi2020: Number(ndvi2020.toFixed(4)),
-        ndvi2025: Number(ndvi2025.toFixed(4)),
-        qiyalik: Number(qiyalik.toFixed(2)),
-        predicted_label_lost: predictedLabelLost,
-        risk_score: riskScore,
-        risk_level: riskLevel,
-        out_of_range: outOfRange,
-      });
+      if (count > MAX_PIXELS) break;
     }
+    insideGridPixels = count;
   }
 
-  // Adaptive cell size (~1/8th of bbox span, clamped between 0.001 deg ~110m and 0.005 deg ~550m)
-  const spanDeg = Math.max(maxLon - minLon, maxLat - minLat);
-  const cellDeg = Number(Math.max(0.001, Math.min(0.005, spanDeg / 8)).toFixed(4));
-  const minPoints = areaHa < 250 ? 2 : 3;
-
-  if (predictions.length === 0) {
-    const emptyMsg =
-      'No vegetated land pixels in this area (all water, bare ground or invalid). Nothing to score.';
-    return {
-      predictions: [],
-      cells: { type: 'FeatureCollection', features: [] },
-      summary: {
-        status: 'empty',
-        input_rows: totalSampled,
-        valid_rows: totalSampled,
-        masked_nonvegetated_or_water: maskedNonForestWater,
-        scored_rows: 0,
-        cells: 0,
-        cells_dropped_too_few_pixels: 0,
-        share_high: 0,
-        out_of_range_share: 0,
-        cell_deg: cellDeg,
-        model: model.kind ?? 'v4 Arslanbob GBDT',
-        warnings: [],
-        message: emptyMsg,
-      },
-      context: {
-        source: 'live-arslanbob-ml',
-        areaHa: Number(areaHa.toFixed(2)),
-        totalSampled,
-        maskedNonForestWater,
-        tile2020: tile2020.id,
-        tile2025: tile2025.id,
-        modelTrainedOn: model.trainedOn,
-        message: emptyMsg,
-      },
-    };
-  }
-
-  const { fc, dropped } = buildCellsGeoJson(predictions, cellDeg, minPoints);
-  const oodShare = oodCount / predictions.length;
-  const highShare = predictions.filter((p) => p.risk_level === 'High').length / predictions.length;
-  const meanLon = predictions.reduce((a, p) => a + p.lon, 0) / predictions.length;
-  const meanLat = predictions.reduce((a, p) => a + p.lat, 0) / predictions.length;
-  const distDeg = distanceToBoxes(meanLon, meanLat, model.train_area_boxes);
-
-  const warnings: string[] = [];
-  if (oodShare > 0.2) {
-    warnings.push(
-      `${Math.round(oodShare * 100)}% of pixels have inputs outside the range seen in training; scores are less reliable`
+  if (insideGridPixels > MAX_PIXELS) {
+    throw new Error(
+      `Area exceeds the ${MAX_PIXELS.toLocaleString()} pixel limit at 30 m scale. Draw a smaller box or polygon.`
     );
   }
-  if (distDeg > FAR_DEG) {
-    warnings.push(
-      `area is about ${Math.round(distDeg * 111)} km from every training area; treat as untested`
+
+  let rows: RawPixelRow[];
+  let source: DraftPredictResponse['context']['source'];
+  let scenesUsed: string[];
+
+  if (hasGeeCredentials()) {
+    rows = await fetchGeeGridPixels(ring, bbox);
+    source = 'google-earth-engine';
+    scenesUsed = ['COPERNICUS/S2_SR_HARMONIZED (2020-06-01..2020-09-30)'];
+  } else {
+    const cog = await fetchStacCogGridPixels(ring, bbox, width, height, spanLonM, spanLatM);
+    rows = cog.rows;
+    source = 'sentinel2-2020-median-cog';
+    scenesUsed = cog.scenesUsed;
+  }
+
+  if (rows.length > MAX_PIXELS) {
+    throw new Error(
+      `Area returned ${rows.length.toLocaleString()} pixels, exceeding the ${MAX_PIXELS.toLocaleString()} pixel limit.`
     );
   }
-  warnings.push(
-    'scores rank pixels well in new areas but absolute levels shift between areas; compare within an area'
-  );
 
-  return {
-    predictions,
-    cells: fc,
-    summary: {
-      status: 'ok',
-      input_rows: totalSampled,
-      valid_rows: totalSampled,
-      masked_nonvegetated_or_water: maskedNonForestWater,
-      scored_rows: predictions.length,
-      cells: fc.features.length,
-      cells_dropped_too_few_pixels: dropped,
-      share_high: Number(highShare.toFixed(3)),
-      out_of_range_share: Number(oodShare.toFixed(3)),
-      cell_deg: cellDeg,
-      model: model.kind ?? 'v4 Arslanbob GBDT',
-      warnings,
-    },
+  const scored = scorePixels(rows);
+
+  const summary: RiskSummary =
+    scored.status === 'empty'
+      ? {
+          ...scored.summary,
+          message: 'No vegetated land in this area (water or bare ground)',
+        }
+      : scored.summary;
+
+  const response: DraftPredictResponse = {
+    status: scored.status,
+    summary,
+    cells: scored.cells,
+    ...(scored.pixels.length <= INLINE_PIXELS_LIMIT
+      ? { pixels: scored.pixels }
+      : { pixelsCompact: encodePixelsCompact(scored.pixels) }),
     context: {
-      source: 'live-arslanbob-ml',
-      areaHa: Number(areaHa.toFixed(2)),
-      totalSampled,
-      maskedNonForestWater,
-      tile2020: tile2020.id,
-      tile2025: tile2025.id,
-      modelTrainedOn: model.trainedOn,
+      source,
+      scaleM: SCALE_M,
+      areaKm2: Number(areaKm2.toFixed(3)),
+      areaHa: Number(areaHa.toFixed(1)),
+      gridWidth: width,
+      gridHeight: height,
+      totalSampled: rows.length,
+      scenesUsed,
+      modelInfo: MODEL_INFO,
     },
   };
+
+  if (areaResultCache.size >= 24) {
+    const oldest = areaResultCache.keys().next().value;
+    if (oldest) areaResultCache.delete(oldest);
+  }
+  areaResultCache.set(cacheKey, response);
+
+  return response;
 }

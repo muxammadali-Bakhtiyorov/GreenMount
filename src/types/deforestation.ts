@@ -5,10 +5,9 @@ export interface PredictionRecord {
   lon: number;
   lat: number;
   ndvi2020: number;
-  ndvi2025: number;
+  ndvi2025: number | null;
   qiyalik: number;
-  predicted_label_lost: number | null;
-  predicted_ndvi_2030: number | null;
+  predicted_label_lost: number;
   risk_score: number;
   risk_level: RiskLevel;
   out_of_range?: boolean;
@@ -41,9 +40,10 @@ export interface PredictionSummary {
   cells_dropped_too_few_pixels?: number;
   share_high?: number;
   out_of_range_share?: number;
+  far_from_training_share?: number;
   cell_deg?: number;
   model?: string;
-  warnings?: string[];
+  warnings: string[];
   message?: string;
 }
 
@@ -64,6 +64,7 @@ export type GuardrailState = 'nominal' | 'warning' | 'blocked';
 
 export interface GuardrailEvaluation {
   state: GuardrailState;
-  areaHa: number;
+  areaKm2: number;
+  estimatedPixels: number;
   message: string;
 }

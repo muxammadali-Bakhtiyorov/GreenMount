@@ -5,7 +5,7 @@
   "functions": {
     "api/draft-predict.ts": {
       "maxDuration": 60,
-      "includeFiles": "server/arslanbob_model.json"
+      "includeFiles": "server/risk_model.js"
     }
   },
   "rewrites": [

@@ -39,6 +39,11 @@
   pointer-events: none;
 }
 
+.ndvi-pixelated-overlay {
+  image-rendering: pixelated;
+  pointer-events: none;
+}
+
 .leaflet-popup-content-wrapper {
   border-radius: 6px;
   border: 1px solid #cbd5e1;

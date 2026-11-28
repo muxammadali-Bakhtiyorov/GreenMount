@@ -1,154 +1,86 @@
+import { pixelsToCsv, scorePixels, type RawPixelRow, type ScoredPixelRow } from './risk_model.js';
 import type {
   ChoroplethCellFeature,
   GuardrailEvaluation,
   LatLngPoint,
   PredictionRecord,
+  PredictionSummary,
   RiskLevel,
 } from '../types/deforestation';
 
-export const SCHEMA_FIELDS = [
-  'lon',
-  'lat',
-  'ndvi2020',
-  'ndvi2025',
-  'qiyalik',
-  'predicted_label_lost',
-  'risk_score',
-  'risk_level',
-] as const;
-
-export const LEGACY_2030_SCHEMA_FIELDS = [
-  'lon',
-  'lat',
-  'ndvi2020',
-  'ndvi2025',
-  'qiyalik',
-  'predicted_ndvi_2030',
-  'risk_score',
-  'risk_level',
-] as const;
-
-export function usesClassifierSchema(records: PredictionRecord[]): boolean {
-  return records.length === 0 || records.some((r) => r.predicted_label_lost !== null);
-}
-
 export const RISK_COLORS: Record<RiskLevel, string> = {
-  High: '#dc2626',
-  Medium: '#eab308',
-  Low: '#16a34a',
+  High: '#dc2626',   // red
+  Medium: '#f59e0b', // amber
+  Low: '#16a34a',    // green
 };
 
-export const WARN_AREA_HA = 2500;
-export const BLOCK_AREA_HA = 15000;
+export const RELATIVE_RISK_NOTE =
+  'Relative risk ranking from 2020 vegetation, water and slope. Compare cells within one area. Not a probability, not a forecast, and a drop in vegetation is not proof of logging.';
+
+export const EMPTY_AREA_MESSAGE = 'No vegetated land in this area (water or bare ground)';
+
+export const MAX_AREA_KM2 = 200;
+export const MAX_AREA_HA = MAX_AREA_KM2 * 100; // 20,000 ha
+export const WARN_AREA_KM2 = 100;
+export const MAX_PIXELS = 250_000;
+const SCALE_M = 30;
 
 const EARTH_RADIUS_M = 6378137;
 const DEG_TO_RAD = Math.PI / 180;
 
+export type CompactPixelTuple = [
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  0 | 1 | 2,
+  0 | 1
+];
+
 export interface PredictionReasoning {
-  deltaNdvi: number;
-  lossPct: number;
-  projDelta: number | null;
-  suspectNonForest: boolean;
   headline: string;
   reasons: string[];
 }
 
-export function isLikelyNonForestOrWater(r: PredictionRecord): boolean {
-  return r.ndvi2020 < 0.25 || r.ndvi2025 < 0.05;
-}
-
 export function explainPrediction(r: PredictionRecord): PredictionReasoning {
-  const deltaNdvi = r.ndvi2025 - r.ndvi2020;
-  const lossPct = r.ndvi2020 > 0 ? ((r.ndvi2020 - r.ndvi2025) / r.ndvi2020) * 100 : 0;
-  const projDelta =
-    r.predicted_ndvi_2030 !== null ? r.predicted_ndvi_2030 - r.ndvi2025 : null;
-  const suspectNonForest = isLikelyNonForestOrWater(r) || r.ndvi2025 < 0.15;
-
   const reasons: string[] = [];
 
-  if (r.predicted_label_lost !== null) {
-    if (r.predicted_label_lost === 1) {
-      reasons.push(
-        `Classifier predicts forest loss (predicted_label_lost = 1, ${r.risk_score.toFixed(1)}% loss probability) from 2020 vegetation, water, and slope inputs.`
-      );
-    } else {
-      reasons.push(
-        `Classifier predicts stable canopy (predicted_label_lost = 0, ${r.risk_score.toFixed(1)}% loss probability) from 2020 vegetation, water, and slope inputs.`
-      );
-    }
-  }
+  reasons.push(
+    `Relative risk ranking score ${r.risk_score.toFixed(1)}/100 (${r.risk_level} tier) derived from 2020 NDVI (${r.ndvi2020.toFixed(3)}) and terrain slope (${r.qiyalik.toFixed(1)}°).`
+  );
 
-  if (deltaNdvi <= -0.25) {
+  if (r.ndvi2020 >= 0.65) {
     reasons.push(
-      `Observed 2020–2025 NDVI dropped sharply (${deltaNdvi.toFixed(3)}, -${lossPct.toFixed(1)}% cover loss).`
+      `Dense 2020 baseline canopy (ndvi2020 = ${r.ndvi2020.toFixed(3)}) within the vegetated land mask.`
     );
-  } else if (deltaNdvi <= -0.1) {
+  } else if (r.ndvi2020 >= 0.45) {
     reasons.push(
-      `Observed 2020–2025 NDVI declined moderately (${deltaNdvi.toFixed(3)}, -${lossPct.toFixed(1)}% loss).`
-    );
-  } else if (deltaNdvi < 0) {
-    reasons.push(
-      `Observed 2020–2025 NDVI dipped slightly (${deltaNdvi.toFixed(3)}).`
+      `Moderate 2020 vegetation density (ndvi2020 = ${r.ndvi2020.toFixed(3)}).`
     );
   } else {
     reasons.push(
-      `Observed vegetation stayed stable or gained (+${deltaNdvi.toFixed(3)}) between 2020 and 2025.`
+      `Sparse 2020 vegetation cover (ndvi2020 = ${r.ndvi2020.toFixed(3)}) near the 0.30 baseline threshold.`
     );
   }
 
   if (r.qiyalik >= 25) {
-    reasons.push(
-      `Very steep terrain (${r.qiyalik.toFixed(1)}°) amplifies erosion and disturbance sensitivity.`
-    );
-  } else if (r.qiyalik >= 15) {
-    reasons.push(
-      `Steep slope (${r.qiyalik.toFixed(1)}°) contributes meaningfully to terrain vulnerability.`
-    );
-  } else if (r.qiyalik >= 5) {
-    reasons.push(`Moderate slope (${r.qiyalik.toFixed(1)}°) adds baseline terrain risk.`);
+    reasons.push(`Steep terrain slope (${r.qiyalik.toFixed(1)}°) increases relative vulnerability.`);
+  } else if (r.qiyalik >= 10) {
+    reasons.push(`Moderate mountain slope (${r.qiyalik.toFixed(1)}°).`);
   } else {
-    reasons.push(`Gentle terrain (${r.qiyalik.toFixed(1)}°) keeps slope risk low.`);
+    reasons.push(`Gentle terrain (${r.qiyalik.toFixed(1)}°).`);
   }
 
-  if (r.predicted_ndvi_2030 !== null && projDelta !== null) {
-    if (projDelta < -0.1) {
-      reasons.push(
-        `2030 projection (${r.predicted_ndvi_2030.toFixed(3)}) anticipates further canopy decline (${projDelta.toFixed(3)} vs 2025).`
-      );
-    } else if (r.predicted_ndvi_2030 < 0.2 && r.ndvi2025 >= 0.3) {
-      reasons.push(
-        `Model outputs low predicted_ndvi_2030 (${r.predicted_ndvi_2030.toFixed(3)}), pushing the combined risk score up.`
-      );
-    } else {
-      reasons.push(
-        `Projected 2030 NDVI is ${r.predicted_ndvi_2030.toFixed(3)} (${projDelta >= 0 ? '+' : ''}${projDelta.toFixed(3)} vs 2025).`
-      );
-    }
-  }
-
-  if (isLikelyNonForestOrWater(r)) {
+  if (r.out_of_range) {
     reasons.push(
-      `Data warning: NDVI is too low (${r.ndvi2020.toFixed(2)} → ${r.ndvi2025.toFixed(2)}) — likely water, bare rock, or unmasked non-forest.`
-    );
-  } else if (r.ndvi2025 < 0.15) {
-    reasons.push(
-      `Near-bare 2025 surface (NDVI ${r.ndvi2025.toFixed(3)}) — verify on Satellite view that this is not water shoreline, road, or rock.`
+      'One or more pixel inputs lie outside the 1st–99th percentile range seen during training.'
     );
   }
-
-  const headline =
-    r.risk_level === 'High'
-      ? `High Risk (${r.risk_score.toFixed(1)}/100)`
-      : r.risk_level === 'Medium'
-        ? `Medium Risk (${r.risk_score.toFixed(1)}/100)`
-        : `Low Risk (${r.risk_score.toFixed(1)}/100)`;
 
   return {
-    deltaNdvi,
-    lossPct,
-    projDelta,
-    suspectNonForest,
-    headline,
+    headline: `${r.risk_level} Risk (${r.risk_score.toFixed(1)}/100)`,
     reasons,
   };
 }
@@ -170,25 +102,53 @@ export function computeGeodesicAreaHa(vertices: LatLngPoint[]): number {
   return areaM2 / 10_000;
 }
 
-export function evaluateAreaGuardrail(areaHa: number): GuardrailEvaluation {
-  if (areaHa > BLOCK_AREA_HA) {
+export function estimateAreaPixelsAt30m(areaHa: number): number {
+  return Math.round((areaHa * 10_000) / (SCALE_M * SCALE_M));
+}
+
+export function evaluateAreaGuardrail(
+  areaHa: number,
+  bbox?: [number, number, number, number]
+): GuardrailEvaluation {
+  const areaKm2 = areaHa / 100;
+  let estimatedPixels = estimateAreaPixelsAt30m(areaHa);
+  if (bbox) {
+    const [minLon, minLat, maxLon, maxLat] = bbox;
+    const midLat = (minLat + maxLat) / 2;
+    const w = Math.max(1, Math.round(((maxLon - minLon) * 111320 * Math.cos(midLat * DEG_TO_RAD)) / SCALE_M));
+    const h = Math.max(1, Math.round(((maxLat - minLat) * 110540) / SCALE_M));
+    estimatedPixels = Math.min(w * h, Math.max(estimatedPixels, Math.round(areaHa * 11.2)));
+  }
+
+  if (areaKm2 > MAX_AREA_KM2) {
     return {
       state: 'blocked',
-      areaHa,
-      message: `Blocked: Drawn area (${areaHa.toFixed(1)} ha) exceeds the 15,000 ha limit. Draw a smaller region.`,
+      areaKm2,
+      estimatedPixels,
+      message: `Area too large (${areaKm2.toFixed(1)} km² > ${MAX_AREA_KM2} km² limit). Draw a smaller box or polygon.`,
     };
   }
-  if (areaHa > WARN_AREA_HA) {
+  if (estimatedPixels > MAX_PIXELS) {
+    return {
+      state: 'blocked',
+      areaKm2,
+      estimatedPixels,
+      message: `Area exceeds ${MAX_PIXELS.toLocaleString()} pixels at 30 m scale (~${estimatedPixels.toLocaleString()} pixels). Draw a smaller area.`,
+    };
+  }
+  if (areaKm2 > WARN_AREA_KM2) {
     return {
       state: 'warning',
-      areaHa,
-      message: `Large region (${areaHa.toFixed(1)} ha > 2,500 ha). Scoring within the 15,000 ha limit.`,
+      areaKm2,
+      estimatedPixels,
+      message: `Large area (${areaKm2.toFixed(1)} km² · ~${estimatedPixels.toLocaleString()} pixels at 30 m). Processing within the ${MAX_AREA_KM2} km² limit.`,
     };
   }
   return {
     state: 'nominal',
-    areaHa,
-    message: `Area within nominal guardrail (${areaHa.toFixed(1)} ha <= 2,500 ha).`,
+    areaKm2,
+    estimatedPixels,
+    message: `Area ${areaKm2.toFixed(2)} km² (~${estimatedPixels.toLocaleString()} pixels at 30 m).`,
   };
 }
 
@@ -280,6 +240,12 @@ function splitCsvLine(line: string): string[] {
   return result;
 }
 
+function toFiniteNumber(val: unknown): number | null {
+  if (val === null || val === undefined || val === '') return null;
+  const num = Number(val);
+  return Number.isFinite(num) ? num : null;
+}
+
 function normalizeRiskLevel(raw: unknown, score: number): RiskLevel {
   const val = String(raw ?? '').trim().toLowerCase();
   if (val === 'high') return 'High';
@@ -290,90 +256,62 @@ function normalizeRiskLevel(raw: unknown, score: number): RiskLevel {
   return 'Low';
 }
 
-function toFiniteNumber(val: unknown): number | null {
-  if (val === null || val === undefined || val === '') return null;
-  const num = Number(val);
-  return Number.isFinite(num) ? num : null;
+export function decodeCompactPixels(tuples: CompactPixelTuple[]): PredictionRecord[] {
+  return tuples.map((t, idx) => ({
+    id: `px-${idx}-${t[0].toFixed(5)}-${t[1].toFixed(5)}`,
+    lon: t[0],
+    lat: t[1],
+    ndvi2020: t[2],
+    ndvi2025: null,
+    qiyalik: t[3],
+    predicted_label_lost: t[4],
+    risk_score: t[5],
+    risk_level: t[6] === 2 ? 'High' : t[6] === 1 ? 'Medium' : 'Low',
+    out_of_range: t[7] === 1,
+  }));
 }
 
-export function normalizeRowsToSchema(rawRows: Record<string, unknown>[]): PredictionRecord[] {
-  const out: PredictionRecord[] = [];
-  rawRows.forEach((row, idx) => {
-    const lowerMap: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(row)) {
-      lowerMap[k.trim().toLowerCase()] = v;
-    }
-
-    const lon = toFiniteNumber(lowerMap.lon ?? lowerMap.longitude ?? lowerMap.x);
-    const lat = toFiniteNumber(lowerMap.lat ?? lowerMap.latitude ?? lowerMap.y);
-    const ndvi2020 = toFiniteNumber(lowerMap.ndvi2020 ?? lowerMap.ndvi_2020);
-    const ndvi2025 = toFiniteNumber(lowerMap.ndvi2025 ?? lowerMap.ndvi_2025);
-    const qiyalik = toFiniteNumber(lowerMap.qiyalik ?? lowerMap.slope ?? lowerMap.slope_deg);
-
-    if (
-      lon === null ||
-      lat === null ||
-      ndvi2020 === null ||
-      ndvi2025 === null ||
-      qiyalik === null
-    ) {
-      return;
-    }
-
-    const rawLabelLost = toFiniteNumber(
-      lowerMap.predicted_label_lost ?? lowerMap.label_lost
-    );
-    const rawPred2030 = toFiniteNumber(
-      lowerMap.predicted_ndvi_2030 ??
-        lowerMap.ndvi2030 ??
-        lowerMap.ndvi2030_linear_proj ??
-        lowerMap.predicted_ndvi
-    );
-
-    const riskScore =
-      toFiniteNumber(lowerMap.risk_score ?? lowerMap.diag_risk_score) ??
-      Math.max(0, Math.min(100, Math.max(0, ndvi2020 - ndvi2025) * 140 + qiyalik * 0.8));
-
-    const riskLevel = normalizeRiskLevel(
-      lowerMap.risk_level ?? lowerMap.diag_risk_level,
-      riskScore
-    );
-
-    const predictedLabelLost =
-      rawLabelLost !== null
-        ? rawLabelLost >= 0.5
-          ? 1
-          : 0
-        : rawPred2030 === null
-          ? riskScore >= 50
-            ? 1
-            : 0
-          : null;
-
-    const outOfRange =
-      lowerMap.out_of_range === true ||
-      String(lowerMap.out_of_range ?? '').toLowerCase() === 'true';
-
-    out.push({
-      id: `pt-${idx}-${lon.toFixed(5)}-${lat.toFixed(5)}`,
-      lon,
-      lat,
-      ndvi2020,
-      ndvi2025,
-      qiyalik,
-      predicted_label_lost: predictedLabelLost,
-      predicted_ndvi_2030: rawPred2030,
-      risk_score: riskScore,
-      risk_level: riskLevel,
-      out_of_range: outOfRange,
-    });
-  });
-
-  return out;
+export function toPredictionRecords(pixels: ScoredPixelRow[]): PredictionRecord[] {
+  return pixels.map((p, idx) => ({
+    id: `px-${idx}-${p.lon.toFixed(5)}-${p.lat.toFixed(5)}`,
+    lon: p.lon,
+    lat: p.lat,
+    ndvi2020: p.ndvi2020,
+    ndvi2025: p.ndvi2025 ?? null,
+    qiyalik: p.qiyalik,
+    predicted_label_lost: p.predicted_label_lost,
+    risk_score: p.risk_score,
+    risk_level: p.risk_level,
+    out_of_range: p.out_of_range,
+  }));
 }
 
-export function parseCsvToRecords(csvText: string): PredictionRecord[] {
-  const lines = csvText
+export interface ParsedUploadResult {
+  records: PredictionRecord[];
+  cells: ChoroplethCellFeature[];
+  summary: PredictionSummary | null;
+}
+
+export function parseUploadedFileContent(text: string): ParsedUploadResult {
+  const trimmed = text.trim();
+  if (!trimmed) {
+    return { records: [], cells: [], summary: null };
+  }
+
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    const obj = JSON.parse(trimmed) as Record<string, unknown>;
+    const cells = extractCellsFromPayload(obj);
+    if (cells.length > 0) {
+      return {
+        records: cellsToSummaryRecords(cells),
+        cells,
+        summary: null,
+      };
+    }
+    throw new Error('GeoJSON contains no grid-cell Polygon features.');
+  }
+
+  const lines = trimmed
     .replace(/^\uFEFF/, '')
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -381,17 +319,74 @@ export function parseCsvToRecords(csvText: string): PredictionRecord[] {
   if (lines.length < 2) {
     throw new Error('CSV contains no data rows.');
   }
-  const headers = splitCsvLine(lines[0]);
+
+  const headers = splitCsvLine(lines[0]).map((h) => h.trim().toLowerCase());
+  const hasScoredCols = headers.includes('risk_score') && headers.includes('risk_level');
+  const hasRawModelCols =
+    headers.includes('lon') &&
+    headers.includes('lat') &&
+    headers.includes('ndvi2020') &&
+    headers.includes('ndwi') &&
+    headers.includes('qiyalik');
+
   const rawRows: Record<string, unknown>[] = [];
   for (let i = 1; i < lines.length; i++) {
     const cols = splitCsvLine(lines[i]);
-    const obj: Record<string, unknown> = {};
+    const row: Record<string, unknown> = {};
     headers.forEach((h, idx) => {
-      obj[h] = cols[idx] ?? '';
+      row[h] = cols[idx] ?? '';
     });
-    rawRows.push(obj);
+    rawRows.push(row);
   }
-  return normalizeRowsToSchema(rawRows);
+
+  if (!hasScoredCols && hasRawModelCols) {
+    const inputRows: RawPixelRow[] = [];
+    for (const r of rawRows) {
+      const lon = toFiniteNumber(r.lon);
+      const lat = toFiniteNumber(r.lat);
+      const ndvi2020 = toFiniteNumber(r.ndvi2020);
+      const ndwi = toFiniteNumber(r.ndwi);
+      const qiyalik = toFiniteNumber(r.qiyalik);
+      const ndvi2025 = toFiniteNumber(r.ndvi2025);
+      if (lon !== null && lat !== null && ndvi2020 !== null && ndwi !== null && qiyalik !== null) {
+        inputRows.push({ lon, lat, ndvi2020, ndwi, qiyalik, ndvi2025 });
+      }
+    }
+    const scored = scorePixels(inputRows);
+    return {
+      records: toPredictionRecords(scored.pixels),
+      cells: scored.cells.features as ChoroplethCellFeature[],
+      summary: scored.summary,
+    };
+  }
+
+  const records: PredictionRecord[] = [];
+  rawRows.forEach((r, idx) => {
+    const lon = toFiniteNumber(r.lon ?? r.longitude);
+    const lat = toFiniteNumber(r.lat ?? r.latitude);
+    const ndvi2020 = toFiniteNumber(r.ndvi2020 ?? r.ndvi_2020);
+    const ndvi2025 = toFiniteNumber(r.ndvi2025 ?? r.ndvi_2025);
+    const qiyalik = toFiniteNumber(r.qiyalik ?? r.slope ?? r.slope_deg);
+    const riskScore = toFiniteNumber(r.risk_score);
+    if (lon === null || lat === null || ndvi2020 === null || qiyalik === null || riskScore === null) {
+      return;
+    }
+    const riskLevel = normalizeRiskLevel(r.risk_level, riskScore);
+    const predLost = toFiniteNumber(r.predicted_label_lost) ?? (riskScore >= 50 ? 1 : 0);
+    records.push({
+      id: `csv-${idx}-${lon.toFixed(5)}-${lat.toFixed(5)}`,
+      lon,
+      lat,
+      ndvi2020,
+      ndvi2025,
+      qiyalik,
+      predicted_label_lost: predLost,
+      risk_score: riskScore,
+      risk_level: riskLevel,
+    });
+  });
+
+  return { records, cells: [], summary: null };
 }
 
 export function extractCellsFromPayload(payload: unknown): ChoroplethCellFeature[] {
@@ -459,130 +454,12 @@ export function cellsToSummaryRecords(cells: ChoroplethCellFeature[]): Predictio
       lon,
       lat,
       ndvi2020: cell.properties.median_ndvi2020,
-      ndvi2025: cell.properties.median_ndvi2020,
+      ndvi2025: null,
       qiyalik: 0,
       predicted_label_lost: score >= 50 ? 1 : 0,
-      predicted_ndvi_2030: null,
       risk_score: score,
       risk_level: cell.properties.risk_level,
       out_of_range: cell.properties.out_of_range_share > 0.2,
-    };
-  });
-}
-
-export function buildChoroplethCells(
-  records: PredictionRecord[],
-  cellDeg?: number,
-  minPoints?: number
-): ChoroplethCellFeature[] {
-  if (records.length === 0) return [];
-
-  let minLon = Infinity;
-  let maxLon = -Infinity;
-  let minLat = Infinity;
-  let maxLat = -Infinity;
-  for (const r of records) {
-    if (r.lon < minLon) minLon = r.lon;
-    if (r.lon > maxLon) maxLon = r.lon;
-    if (r.lat < minLat) minLat = r.lat;
-    if (r.lat > maxLat) maxLat = r.lat;
-  }
-  const spanDeg = Math.max(0.002, maxLon - minLon, maxLat - minLat);
-  const resolvedCellDeg =
-    cellDeg ?? Number(Math.max(0.001, Math.min(0.005, spanDeg / 16)).toFixed(4));
-  const resolvedMinPts = minPoints ?? (records.length > 1200 ? 3 : 2);
-
-  const buckets = new Map<
-    string,
-    {
-      cx: number;
-      cy: number;
-      scores: number[];
-      highCount: number;
-      oodCount: number;
-      ndvi2020s: number[];
-    }
-  >();
-
-  for (const r of records) {
-    const cx = Math.floor(r.lon / resolvedCellDeg);
-    const cy = Math.floor(r.lat / resolvedCellDeg);
-    const key = `${cx}:${cy}`;
-    let b = buckets.get(key);
-    if (!b) {
-      b = { cx, cy, scores: [], highCount: 0, oodCount: 0, ndvi2020s: [] };
-      buckets.set(key, b);
-    }
-    b.scores.push(r.risk_score);
-    if (r.risk_level === 'High') b.highCount++;
-    if (r.out_of_range) b.oodCount++;
-    b.ndvi2020s.push(r.ndvi2020);
-  }
-
-  const kept: Array<{
-    cx: number;
-    cy: number;
-    meanScore: number;
-    n: number;
-    shareHigh: number;
-    oodShare: number;
-    medianNdvi2020: number;
-  }> = [];
-
-  for (const b of buckets.values()) {
-    if (b.scores.length < resolvedMinPts) continue;
-    const n = b.scores.length;
-    const meanScore = b.scores.reduce((a, c) => a + c, 0) / n;
-    const sortedNdvi = b.ndvi2020s.slice().sort((a, c) => a - c);
-    kept.push({
-      cx: b.cx,
-      cy: b.cy,
-      meanScore,
-      n,
-      shareHigh: b.highCount / n,
-      oodShare: b.oodCount / n,
-      medianNdvi2020: sortedNdvi[Math.floor(sortedNdvi.length / 2)],
-    });
-  }
-
-  if (kept.length === 0 && resolvedMinPts > 1) {
-    return buildChoroplethCells(records, resolvedCellDeg, 1);
-  }
-
-  const sortedScores = kept.map((k) => k.meanScore).sort((a, b) => a - b);
-  return kept.map((k) => {
-    const x0 = Number((k.cx * resolvedCellDeg).toFixed(6));
-    const y0 = Number((k.cy * resolvedCellDeg).toFixed(6));
-    const x1 = Number(((k.cx + 1) * resolvedCellDeg).toFixed(6));
-    const y1 = Number(((k.cy + 1) * resolvedCellDeg).toFixed(6));
-    const score = Number(k.meanScore.toFixed(1));
-    let le = 0;
-    for (const s of sortedScores) {
-      if (s <= k.meanScore) le++;
-    }
-    return {
-      type: 'Feature',
-      geometry: {
-        type: 'Polygon',
-        coordinates: [
-          [
-            [x0, y0],
-            [x1, y0],
-            [x1, y1],
-            [x0, y1],
-            [x0, y0],
-          ],
-        ],
-      },
-      properties: {
-        risk_score: score,
-        risk_level: normalizeRiskLevel(undefined, score),
-        n_pixels: k.n,
-        share_high: Number(k.shareHigh.toFixed(3)),
-        out_of_range_share: Number(k.oodShare.toFixed(3)),
-        rank_pct: Number((le / Math.max(1, sortedScores.length)).toFixed(3)),
-        median_ndvi2020: Number(k.medianNdvi2020.toFixed(3)),
-      },
     };
   });
 }
@@ -598,108 +475,19 @@ export function serializeCellsToGeoJson(cells: ChoroplethCellFeature[]): string 
   );
 }
 
-export function normalizePayload(payload: unknown): PredictionRecord[] {
-  if (typeof payload === 'string') {
-    const trimmed = payload.trim();
-    if (!trimmed) return [];
-    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-      return normalizePayload(JSON.parse(trimmed));
-    }
-    return parseCsvToRecords(trimmed);
-  }
-
-  if (Array.isArray(payload)) {
-    return normalizeRowsToSchema(payload as Record<string, unknown>[]);
-  }
-
-  if (payload && typeof payload === 'object') {
-    const obj = payload as Record<string, unknown>;
-    if (Array.isArray(obj.features)) {
-      const pointFeatures = obj.features.filter((f: unknown) => {
-        const feat = f as { geometry?: { type?: string } };
-        return feat?.geometry?.type !== 'Polygon';
-      });
-      if (pointFeatures.length > 0) {
-        const rows = pointFeatures.map((f: unknown) => {
-          const feat = (f ?? {}) as {
-            properties?: Record<string, unknown>;
-            geometry?: { coordinates?: number[] };
-          };
-          return {
-            ...(feat.properties ?? {}),
-            lon: feat.properties?.lon ?? feat.geometry?.coordinates?.[0],
-            lat: feat.properties?.lat ?? feat.geometry?.coordinates?.[1],
-          };
-        });
-        return normalizeRowsToSchema(rows);
-      }
-      const cells = extractCellsFromPayload(obj);
-      if (cells.length > 0) {
-        return cellsToSummaryRecords(cells);
-      }
-    }
-    for (const key of ['predictions', 'rows', 'data', 'results']) {
-      if (Array.isArray(obj[key])) {
-        return normalizeRowsToSchema(obj[key] as Record<string, unknown>[]);
-      }
-    }
-  }
-
-  return [];
-}
-
-export function serializeToCsv(records: PredictionRecord[]): string {
-  const classifierMode = usesClassifierSchema(records);
-  const header = (classifierMode ? SCHEMA_FIELDS : LEGACY_2030_SCHEMA_FIELDS).join(',');
-  const rows = records.map((r) =>
-    [
-      r.lon.toFixed(6),
-      r.lat.toFixed(6),
-      r.ndvi2020.toFixed(4),
-      r.ndvi2025.toFixed(4),
-      r.qiyalik.toFixed(2),
-      classifierMode
-        ? String(r.predicted_label_lost ?? (r.risk_score >= 50 ? 1 : 0))
-        : (r.predicted_ndvi_2030 ?? r.ndvi2025).toFixed(4),
-      r.risk_score.toFixed(2),
-      r.risk_level,
-    ].join(',')
-  );
-  return [header, ...rows].join('\n');
-}
-
-export function serializeToGeoJson(records: PredictionRecord[]): string {
-  const classifierMode = usesClassifierSchema(records);
-  return JSON.stringify(
-    {
-      type: 'FeatureCollection',
-      features: records.map((r) => ({
-        type: 'Feature',
-        geometry: {
-          type: 'Point',
-          coordinates: [Number(r.lon.toFixed(6)), Number(r.lat.toFixed(6))],
-        },
-        properties: {
-          lon: Number(r.lon.toFixed(6)),
-          lat: Number(r.lat.toFixed(6)),
-          ndvi2020: Number(r.ndvi2020.toFixed(4)),
-          ndvi2025: Number(r.ndvi2025.toFixed(4)),
-          qiyalik: Number(r.qiyalik.toFixed(2)),
-          ...(classifierMode
-            ? {
-                predicted_label_lost: r.predicted_label_lost ?? (r.risk_score >= 50 ? 1 : 0),
-              }
-            : {
-                predicted_ndvi_2030: Number((r.predicted_ndvi_2030 ?? r.ndvi2025).toFixed(4)),
-              }),
-          risk_score: Number(r.risk_score.toFixed(2)),
-          risk_level: r.risk_level,
-        },
-      })),
-    },
-    null,
-    2
-  );
+export function serializePixelsCsv(records: PredictionRecord[]): string {
+  const rows: ScoredPixelRow[] = records.map((r) => ({
+    lon: r.lon,
+    lat: r.lat,
+    ndvi2020: r.ndvi2020,
+    ndvi2025: r.ndvi2025,
+    qiyalik: r.qiyalik,
+    predicted_label_lost: r.predicted_label_lost,
+    risk_score: r.risk_score,
+    risk_level: r.risk_level,
+    out_of_range: Boolean(r.out_of_range),
+  }));
+  return pixelsToCsv(rows);
 }
 
 export function triggerDownload(filename: string, content: string, mimeType: string): void {

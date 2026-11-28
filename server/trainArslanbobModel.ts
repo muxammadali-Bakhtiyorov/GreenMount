@@ -4,7 +4,8 @@ import { fromUrl } from 'geotiff';
 import proj4 from 'proj4';
 import { predictProbability, trainGbdtClassifier, type GbdtModelArtifact } from './gbdt.js';
 
-interface ArslanbobRow {
+interface MountainRow {
+  region: 'arslanbob' | 'amirsoy' | 'chimgan';
   lon: number;
   lat: number;
   ndvi2020: number;
@@ -36,7 +37,82 @@ function computeRocAuc(yTrue: number[], probs: number[]): number {
   return auc / (pos * neg);
 }
 
-async function main() {
+function splitCsvLine(line: string): string[] {
+  const result: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      result.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  result.push(current.trim());
+  return result;
+}
+
+function loadLabeledMountainCsv(
+  filePath: string,
+  region: 'amirsoy' | 'chimgan',
+  seenCoords: Set<string>
+): MountainRow[] {
+  if (!fs.existsSync(filePath)) return [];
+  const lines = fs
+    .readFileSync(filePath, 'utf8')
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length < 2) return [];
+
+  const headers = splitCsvLine(lines[0]).map((h) => h.toLowerCase());
+  const iLon = headers.indexOf('lon');
+  const iLat = headers.indexOf('lat');
+  const iN20 = headers.indexOf('ndvi2020');
+  const iN25 = headers.indexOf('ndvi2025');
+  const iNdwi = headers.indexOf('ndwi');
+  const iQ = headers.indexOf('qiyalik');
+  const iLbl = headers.indexOf('label_lost');
+
+  const out: MountainRow[] = [];
+  for (let i = 1; i < lines.length; i++) {
+    const cols = splitCsvLine(lines[i]);
+    const lon = Number(cols[iLon]);
+    const lat = Number(cols[iLat]);
+    const ndvi2020 = Number(cols[iN20]);
+    const ndvi2025 = Number(cols[iN25]);
+    const ndwi = Number(cols[iNdwi]);
+    const qiyalik = Number(cols[iQ]);
+    const labelLost = Number(cols[iLbl]);
+
+    if (
+      ![lon, lat, ndvi2020, ndvi2025, ndwi, qiyalik, labelLost].every(Number.isFinite) ||
+      (labelLost !== 0 && labelLost !== 1)
+    ) {
+      continue;
+    }
+    if (ndvi2020 < 0.3 || ndwi > 0.0) continue;
+
+    const coordKey = `${lon.toFixed(5)},${lat.toFixed(5)}`;
+    if (seenCoords.has(coordKey)) continue;
+    seenCoords.add(coordKey);
+
+    out.push({ region, lon, lat, ndvi2020, ndvi2025, qiyalik, labelLost, ndwi });
+  }
+  return out;
+}
+
+async function loadArslanbobRows(seenCoords: Set<string>): Promise<MountainRow[]> {
   const csvPath = path.resolve(process.cwd(), 'public/predictions.csv');
   const lines = fs
     .readFileSync(csvPath, 'utf8')
@@ -45,7 +121,7 @@ async function main() {
     .map((l) => l.trim())
     .filter(Boolean);
 
-  const rawRows: Omit<ArslanbobRow, 'ndwi'>[] = [];
+  const rawRows: Omit<MountainRow, 'ndwi'>[] = [];
   let minLon = Infinity;
   let maxLon = -Infinity;
   let minLat = Infinity;
@@ -64,6 +140,7 @@ async function main() {
     minLat = Math.min(minLat, lat);
     maxLat = Math.max(maxLat, lat);
     rawRows.push({
+      region: 'arslanbob',
       lon,
       lat,
       ndvi2020,
@@ -122,7 +199,7 @@ async function main() {
   const b03 = b03Raster[0] as ArrayLike<number>;
   const b08 = b08Raster[0] as ArrayLike<number>;
 
-  const dataset: ArslanbobRow[] = [];
+  const dataset: MountainRow[] = [];
   for (const r of rawRows) {
     const [x, y] = proj4('EPSG:4326', utmDef, [r.lon, r.lat]);
     const col = Math.min(gridW - 1, Math.max(0, Math.floor(((x - minX) / (maxX - minX)) * gridW)));
@@ -132,11 +209,54 @@ async function main() {
     const n = Number(b08[idx]);
     const ndwi = g + n > 0 ? (g - n) / (g + n) : -0.3;
     if (r.ndvi2020 >= 0.3 && ndwi <= 0.0) {
+      const coordKey = `${r.lon.toFixed(5)},${r.lat.toFixed(5)}`;
+      if (seenCoords.has(coordKey)) continue;
+      seenCoords.add(coordKey);
       dataset.push({ ...r, ndwi });
     }
   }
+  return dataset;
+}
 
-  console.log(`Masked baseline vegetation rows: ${dataset.length}`);
+function boxForRows(rows: MountainRow[]): [number, number, number, number] {
+  let minLon = Infinity;
+  let minLat = Infinity;
+  let maxLon = -Infinity;
+  let maxLat = -Infinity;
+  for (const r of rows) {
+    if (r.lon < minLon) minLon = r.lon;
+    if (r.lat < minLat) minLat = r.lat;
+    if (r.lon > maxLon) maxLon = r.lon;
+    if (r.lat > maxLat) maxLat = r.lat;
+  }
+  return [
+    Number(minLon.toFixed(6)),
+    Number(minLat.toFixed(6)),
+    Number(maxLon.toFixed(6)),
+    Number(maxLat.toFixed(6)),
+  ];
+}
+
+async function main() {
+  const seenCoords = new Set<string>();
+
+  const amirsoyRows = loadLabeledMountainCsv(
+    path.resolve(process.cwd(), 'public/assets/aistudio/deforestation_pixels_amirsoy_1795850964482_302a716c.csv'),
+    'amirsoy',
+    seenCoords
+  );
+  const chimganRows = loadLabeledMountainCsv(
+    path.resolve(process.cwd(), 'public/assets/aistudio/deforestation_pixels_chimgan_1795851364435_50e952e7.csv'),
+    'chimgan',
+    seenCoords
+  );
+  const arslanbobRows = await loadArslanbobRows(seenCoords);
+
+  const dataset: MountainRow[] = [...amirsoyRows, ...chimganRows, ...arslanbobRows];
+  console.log(
+    `Multi-mountain dataset -> amirsoy: ${amirsoyRows.length}, chimgan: ${chimganRows.length}, arslanbob: ${arslanbobRows.length}, total: ${dataset.length}`
+  );
+
   const healthyRows = dataset.filter((d) => d.labelLost === 0).length;
   const lostRows = dataset.length - healthyRows;
   console.log(`Class balance -> healthy: ${healthyRows}, lost: ${lostRows}`);
@@ -144,12 +264,12 @@ async function main() {
   // Deterministic stratified 80/20 holdout split
   const zeros = dataset.filter((d) => d.labelLost === 0);
   const ones = dataset.filter((d) => d.labelLost === 1);
-  const trainSet: ArslanbobRow[] = [];
-  const testSet: ArslanbobRow[] = [];
+  const trainSet: MountainRow[] = [];
+  const testSet: MountainRow[] = [];
   zeros.forEach((r, i) => (i % 5 === 0 ? testSet : trainSet).push(r));
   ones.forEach((r, i) => (i % 5 === 0 ? testSet : trainSet).push(r));
 
-  const makeWeights = (rows: ArslanbobRow[]) => {
+  const makeWeights = (rows: MountainRow[]) => {
     const n0 = rows.filter((r) => r.labelLost === 0).length;
     const n1 = rows.length - n0;
     const w0 = rows.length / (2 * n0);
@@ -169,7 +289,7 @@ async function main() {
     featureCols: ['ndvi2020', 'ndwi', 'qiyalik'],
     ...holdoutModelRaw,
     trainedOn: {
-      dataset: 'arslanbob',
+      dataset: 'multi-mountain',
       totalRows: dataset.length,
       healthyRows,
       lostRows,
@@ -207,7 +327,7 @@ async function main() {
   const rocAuc = computeRocAuc(yTest, probs);
   console.log('Holdout metrics:', { balancedAcc, precision, recall, f1, rocAuc });
 
-  // Refit final model on all Arslanbob rows using v4 hyperparameters (depth=4, min_leaf=50)
+  // Refit final model on all multi-mountain rows using v4 hyperparameters (depth=4, min_leaf=50)
   const fullModelRaw = trainGbdtClassifier(
     dataset.map((r) => [r.ndvi2020, r.ndwi, r.qiyalik]),
     dataset.map((r) => r.labelLost),
@@ -227,7 +347,7 @@ async function main() {
 
   const finalArtifact: GbdtModelArtifact = {
     version: 4,
-    kind: 'v4 Arslanbob GBDT (depth=4, min_leaf=50)',
+    kind: 'v4 Multi-Mountain GBDT (Amirsoy · Chimgan · Arslanbob)',
     featureCols: ['ndvi2020', 'ndwi', 'qiyalik'],
     ...fullModelRaw,
     train_ranges_p01_p99: {
@@ -236,19 +356,16 @@ async function main() {
       qiyalik: [quantile(qiyalikVals, 0.01), quantile(qiyalikVals, 0.99)],
     },
     train_area_boxes: {
-      arslanbob: [
-        Number(minLon.toFixed(6)),
-        Number(minLat.toFixed(6)),
-        Number(maxLon.toFixed(6)),
-        Number(maxLat.toFixed(6)),
-      ],
+      amirsoy: boxForRows(amirsoyRows),
+      chimgan: boxForRows(chimganRows),
+      arslanbob: boxForRows(arslanbobRows),
     },
     masks: {
       ndvi2020_min: 0.3,
       ndwi_max: 0.0,
     },
     trainedOn: {
-      dataset: 'Arslanbob balanced Sentinel-2 + SRTM (9,089 rows)',
+      dataset: `Multi-Mountain Sentinel-2 + SRTM (Amirsoy, Chimgan, Arslanbob · ${dataset.length.toLocaleString()} rows)`,
       totalRows: dataset.length,
       healthyRows,
       lostRows,
@@ -262,7 +379,7 @@ async function main() {
 
   const outPath = path.resolve(process.cwd(), 'server/arslanbob_model.json');
   fs.writeFileSync(outPath, JSON.stringify(finalArtifact), 'utf8');
-  console.log('Saved v4 Arslanbob model artifact ->', outPath);
+  console.log('Saved v4 multi-mountain model artifact ->', outPath);
 }
 
 main().catch((err) => {
