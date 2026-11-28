@@ -1,0 +1,6 @@
+{
+  "name": "Arslanbob Tahlil — Hybrid Deforestation & Risk Workbench",
+  "description": "Hybrid NDVI, slope, and unsupervised anomaly deforestation detection workbench with ROI area guardrails and GEE/Python pipeline integration for Arslanbob.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

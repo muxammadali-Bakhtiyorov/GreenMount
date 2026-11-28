@@ -1,0 +1,640 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Unified Deforestation Workbench — ML + Earth Engine</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: #f5f7fa; color: #1f2937; }
+  #map { width: 100vw; height: 100vh; z-index: 1; position: relative; background: #dbeafe; }
+  .panel {
+    position: absolute; top: 10px; right: 10px; width: 340px;
+    background: white; border: 1px solid #e5e7eb; border-radius: 10px;
+    box-shadow: 0 10px 25px -5px rgba(0,0,0,0.1); z-index: 1000;
+    display: flex; flex-direction: column; gap: 8px; max-height: 90vh; overflow: hidden;
+  }
+  .panel h2 { margin: 0; font-size: 15px; padding: 12px 14px; border-bottom: 1px solid #e5e7eb;
+              display: flex; justify-content: space-between; align-items: center; background: #f9fafb; }
+  .panel h2 .badge { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: #e5e7eb; color: #374151; }
+  .scroll { overflow-y: auto; overflow-x: hidden; padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
+  .section { border: 1px solid #e5e7eb; border-radius: 8px; background: #fff; }
+  .section-head { padding: 8px 12px; font-weight: 700; font-size: 13px; color: #374151; border-bottom: 1px solid #e5e7eb; cursor: pointer; user-select: none; }
+  .section-head:hover { background: #f9fafb; }
+  .section-body { padding: 10px 12px; display: none; gap: 8px; }
+  .section-body.open { display: flex; flex-direction: column; gap: 8px; }
+  .section-body.open .controls { display: flex; flex-direction: column; gap: 8px; }
+  label { font-size: 12.5px; display: flex; flex-direction: column; gap: 4px; color: #374151; }
+  label small { color: #6b7280; font-weight: 400; }
+  select, input[type="text"], input[type="number"], input[type="file"] {
+    padding: 6px 8px; font-size: 13px; border: 1px solid #d1d5db; border-radius: 6px; background: #fff;
+  }
+  button {
+    padding: 8px 12px; font-size: 13px; font-weight: 600; color: #fff; background: #2563eb;
+    border: none; border-radius: 6px; cursor: pointer;
+  }
+  button:hover { background: #1d4ed8; }
+  button.secondary { background: #6b7280; }
+  button.secondary:hover { background: #4b5563; }
+  button.danger { background: #dc2626; }
+  button.danger:hover { background: #b91c1c; }
+  button.active { background: #2563eb; color: #fff; }
+  button:disabled { opacity: 0.55; cursor: not-allowed; }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; }
+  .status { font-size: 12px; padding: 6px 10px; border-radius: 6px; background: #eff6ff; color: #1e40af; border: 1px solid #bfdbfe; }
+  .status.warn { background: #fef3c7; color: #92400e; border: 1px solid #fde68a; }
+  .status.error { background: #fee2e2; color: #991b1b; border: 1px solid #fecaca; }
+  .status.ok { background: #d1fae5; color: #065f46; border: 1px solid #a7f3d0; }
+  .hint { font-size: 11.5px; color: #6b7280; line-height: 1.45; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { border: 1px solid #e5e7eb; padding: 5px 7px; text-align: left; }
+  th { background: #f3f4f6; font-weight: 700; color: #374151; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
+  tr:nth-child(even) td { background: #f9fafb; }
+  .level-High { color: #991b1b; font-weight: 700; }
+  .level-Medium { color: #92400e; font-weight: 700; }
+  .level-Low { color: #065f46; font-weight: 700; }
+  .chip { display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: 11px; font-weight: 600; }
+  .chip-High { background: #fee2e2; color: #991b1b; }
+  .chip-Medium { background: #fef3c7; color: #92400e; }
+  .chip-Low { background: #d1fae5; color: #065f46; }
+  .empty { text-align: center; color: #6b7280; font-size: 12px; padding: 14px; }
+  .leaflet-top .leaflet-control, .leaflet-bottom .leaflet-control { z-index: 1100; }
+  .toolbar { position: absolute; top: 10px; left: 10px; z-index: 1100; display: flex; gap: 6px; background: rgba(255,255,255,0.9); padding: 8px; border-radius: 8px; border: 1px solid rgba(0,0,0,0.1); backdrop-filter: blur(4px); }
+  .toolbar button { padding: 7px 11px; font-size: 13px; background: #fff; color: #1f2937; border: 1px solid #d1d5db; border-radius: 6px; cursor: pointer; }
+  .toolbar button.active { background: #2563eb; color: #fff; border-color: #2563eb; }
+  .toolbar button:hover { background: #f9fafb; }
+  .draw-hint { position: absolute; bottom: 14px; left: 14px; z-index: 1100; background: rgba(255,255,255,0.9); padding: 8px 10px; border-radius: 6px; border: 1px solid #d1d5db; font-size: 12px; color: #374151; max-width: 320px; }
+  .legend { position: absolute; bottom: 14px; right: 14px; z-index: 1100; background: white; padding: 10px 12px; border-radius: 8px; border: 1px solid #e5e7eb; font-size: 12px; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1); }
+  .legend-item { display: flex; align-items: center; gap: 6px; margin: 3px 0; }
+  .legend-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; border: 1px solid rgba(0,0,0,0.2); }
+</style>
+</head>
+<body>
+
+<div id="map"></div>
+
+<div class="toolbar" id="toolbar">
+  <button id="btnDraw" title="Draw box / polygon">&#9633; Draw</button>
+  <button id="btnClear" class="secondary" title="Clear drawn area">&#10006; Clear</button>
+  <button id="btnRun" class="secondary" title="Run ML on drawn pixels">&#9654; Run ML</button>
+  <button id="btnLoad" class="secondary" title="Load ML output CSV/JSON">&#8618; Load Output</button>
+  <button id="btnGuard" class="secondary active" title="Toggle area guardrails">&#128734; Guardrails</button>
+</div>
+
+<div class="draw-hint" id="drawHint" style="display:none">
+  <strong>Draw a box or polygon</strong> over any region. Only forested pixels inside the drawn area are scored.
+</div>
+
+<div class="panel">
+  <h2>Unified Workbench <span class="badge" id="regionBadge">Global</span></h2>
+  <div class="scroll">
+
+    <!-- Region switcher -->
+    <div class="section">
+      <div class="section-head" onclick="toggle(this)">&#127959; Region</div>
+      <div class="section-body open controls" id="secRegion">
+        <label>Region
+          <select id="regionSelect">
+            <option value="global">Global (no guardrail)</option>
+            <option value="arslanbob">Arslanbob (Kyrgyzstan)</option>
+            <option value="amirsoy">Amirsoy (Uzbekistan)</option>
+            <option value="chimgan">Chimgan (Uzbekistan)</option>
+            <option value="charvak">Charvak (Uzbekistan)</option>
+          </select>
+          <small>Switches map center and area guardrail bounds.</small>
+        </label>
+        <div class="row">
+          <button id="btnApplyRegion" class="secondary">Apply region</button>
+          <button id="btnFitDraw" class="secondary">Fit to drawing</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Data sources -->
+    <div class="section">
+      <div class="section-head" onclick="toggle(this)">&#128199; Data sources</div>
+      <div class="section-body open controls" id="secData">
+        <label>Local CSV risk pixels
+          <input type="file" id="fileCsv" accept=".csv" />
+          <small>Columns: lon, lat, ndvi2020, ndvi2025, qiyalik, predicted_label_lost, risk_score, risk_level</small>
+        </label>
+        <label>ML output (CSV / JSON)
+          <input type="file" id="fileMl" accept=".csv,.json,.geojson" />
+          <small>Load predictions.csv / predictions.geojson produced by the ML predict step.</small>
+        </label>
+        <label>Earth Engine layer
+          <select id="eeSource">
+            <option value="none">None</option>
+            <option value="landsat_ndvi">Landsat NDVI (proxy)</option>
+            <option value="sentinel2_ndvi">Sentinel-2 NDVI (proxy)</option>
+            <option value="modis_ndvi">MODIS NDVI (proxy)</option>
+          </select>
+          <small class="ee-note">EE layers need your own GEE API tile URL; placeholder shown below.</small>
+          <input type="text" id="eeTileUrl" placeholder="https://{s}.tile.example.com/ee/{z}/{x}/{y}.png" />
+          <button class="secondary" id="btnAddEe">Add EE layer</button>
+        </label>
+        <button class="secondary" id="btnClearLayers">Clear all layers</button>
+        <div id="eeStatus" class="status" style="display:none"></div>
+      </div>
+    </div>
+
+    <!-- Masking / guardrails -->
+    <div class="section">
+      <div class="section-head" onclick="toggle(this)">&#128734; Masking &amp; guardrails</div>
+      <div class="section-body open controls" id="secGuard">
+        <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+          <input type="checkbox" id="maskWater" checked />
+          <span>Mask non-forest / water by default</span>
+        </label>
+        <small>Hides pixels with baseline ndvi2020 &lt; 0.30 and, when available, ndwi &gt; 0.00. Classifier outputs are already masked by the Python pipeline.</small>
+        <label>Min pixel count
+          <input type="number" id="guardMinPixels" value="5" min="0" />
+          <small>Warn if fewer pixels remain inside the drawn area.</small>
+        </label>
+        <label>Max area (km²)
+          <input type="number" id="guardMaxArea" value="500" min="0" step="0.1" />
+          <small>Warn if the drawn polygon exceeds this area.</small>
+        </label>
+        <div class="row">
+          <button id="btnCheckGuard" class="secondary">Check drawing</button>
+        </div>
+        <div id="guardStatus" class="status" style="display:none"></div>
+      </div>
+    </div>
+
+    <!-- ML controls -->
+    <div class="section">
+      <div class="section-head" onclick="toggle(this)">&#129668; ML model</div>
+      <div class="section-body open controls" id="secMl">
+        <label>Model bundle (.joblib)
+          <input type="file" id="fileJoblib" accept=".joblib" />
+          <small>Python-only bundle. Current model predicts label_lost probability, not a 2030 NDVI forecast.</small>
+        </label>
+        <div class="row">
+          <button id="btnTrainInfo" class="secondary">Show train info</button>
+          <button id="btnPredictNow" class="danger">Run prediction</button>
+        </div>
+        <div id="mlStatus" class="status" style="display:none"></div>
+        <div id="mlInfo" class="hint" style="margin-top:6px"></div>
+      </div>
+    </div>
+
+    <!-- Results table -->
+    <div class="section">
+      <div class="section-head" onclick="toggle(this)">&#128204; Results</div>
+      <div class="section-body open controls" id="secResults">
+        <div id="resultsCount" class="hint">No predictions loaded.</div>
+        <div id="resultsTableWrap" style="max-height: 300px; overflow: auto; border: 1px solid #e5e7eb; border-radius: 6px;">
+          <table id="resultsTable">
+            <thead><tr><th>lon</th><th>lat</th><th>ndvi2020</th><th>ndvi2025</th><th>qiyalik</th><th>pred. lost (0/1)</th><th>risk_score</th><th>risk_level</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <button id="btnDownloadCsv" class="secondary">Download CSV</button>
+          <button id="btnDownloadGeojson" class="secondary">Download GeoJSON</button>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<div class="legend" id="legend" style="display:none">
+  <div style="font-weight:700; font-size:12px; margin-bottom:6px">Risk level</div>
+  <div class="legend-item"><span class="legend-dot" style="background:#ef4444"></span>High (&#8805; 66.67)</div>
+  <div class="legend-item"><span class="legend-dot" style="background:#f59e0b"></span>Medium (33.33&ndash;66.67)</div>
+  <div class="legend-item"><span class="legend-dot" style="background:#22c55e"></span>Low (&lt; 33.33)</div>
+</div>
+
+<!-- Leaflet + Draw plugin -->
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet.draw@1.0.4/dist/leaflet.draw.js"></script>
+<link rel="stylesheet" href="https://unpkg.com/leaflet.draw@1.0.4/dist/leaflet.draw.css" />
+<script>
+// ============================ State ============================
+let map;
+let drawnLayer = null;
+let csvLayer = null;
+let eeLayer = null;
+let mlLayer = null;
+let predictions = [];
+let currentRegion = "global";
+let maskWater = true;
+let guardrails = { minPixels: 5, maxAreaKm2: 500, enabled: true };
+
+const REGIONS = {
+  global:   { center: [41.33, 72.95], zoom: 11 },
+  arslanbob:{ center: [41.33, 72.95], zoom: 12 },
+  amirsoy:  { center: [41.30, 70.20], zoom: 11 },
+  chimgan:  { center: [41.35, 70.25], zoom: 11 },
+  charvak:  { center: [41.60, 70.45], zoom: 11 },
+};
+
+const REGION_BOUNDS = {
+  arslanbob: [72.90, 41.30, 73.05, 41.42],
+  amirsoy:   [70.05, 41.15, 70.30, 41.40],
+  chimgan:   [70.10, 41.20, 70.40, 41.45],
+  charvak:   [70.00, 41.45, 70.60, 41.75],
+};
+
+// ============================ Map init ============================
+function initMap() {
+  map = L.map('map', { zoomControl: true }).setView(REGIONS[currentRegion].center, REGIONS[currentRegion].zoom);
+
+  L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
+    attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+    maxZoom: 19
+  }).addTo(map);
+
+  drawnLayer = new L.FeatureGroup().addTo(map);
+
+  const drawControl = new L.Control.Draw({
+    draw: {
+      polygon: { showArea: true, metric: true },
+      rectangle: { showArea: true, metric: true },
+      polyline: false, circle: false, circlemarker: false, marker: false,
+    },
+    edit: { featureGroup: drawnLayer, edit: true, remove: true },
+  });
+  map.addControl(drawControl);
+
+  map.on(L.Draw.Event.CREATED, function (e) {
+    drawnLayer.clearLayers();
+    drawnLayer.addLayer(e.layer);
+    document.getElementById('drawHint').style.display = 'block';
+    updateDrawHint();
+  });
+  map.on(L.Draw.Event.EDITED, updateDrawHint);
+  map.on(L.Draw.Event.DELETED, function () {
+    if (drawnLayer.getLayers().length === 0) document.getElementById('drawHint').style.display = 'none';
+  });
+
+  map.whenReady(() => {
+    document.getElementById('regionBadge').textContent = currentRegion.charAt(0).toUpperCase() + currentRegion.slice(1);
+    setStatus('eeStatus', 'Ready. Load a CSV or run ML to see pixels on the map.', 'ok');
+  });
+}
+
+// ============================ UI helpers ============================
+function toggle(el) {
+  const body = el.nextElementSibling;
+  const open = body.classList.toggle('open');
+  el.textContent = (open ? '&#9660; ' : '&#9654; ') + el.textContent.slice(2);
+}
+function setStatus(id, text, kind) {
+  const el = document.getElementById(id);
+  el.style.display = 'block';
+  el.className = 'status ' + kind;
+  el.textContent = text;
+}
+function colorForLevel(level) {
+  switch (level) {
+    case 'High': return '#ef4444';
+    case 'Medium': return '#f59e0b';
+    case 'Low': return '#22c55e';
+    default: return '#9ca3af';
+  }
+}
+function styleFor(props) {
+  const level = (props && props.risk_level) || 'Low';
+  return { radius: 5, fillColor: colorForLevel(level), color: '#333', weight: 0.6, opacity: 1, fillOpacity: 0.8 };
+}
+function onEachFeature(feature, layer) {
+  const p = feature.properties || {};
+  const txt = Object.entries(p)
+    .map(([k, v]) => `<b>${k}</b>: ${v}`)
+    .join('<br>');
+  layer.bindPopup(txt);
+}
+
+// ============================ Local CSV load ============================
+document.getElementById('fileCsv').addEventListener('change', async function (e) {
+  const file = e.target.files[0]; if (!file) return;
+  const text = await file.text();
+  const rows = parseCsv(text);
+  if (!rows) return;
+  addCsvLayer(rows);
+  setStatus('eeStatus', `Loaded ${rows.length} local CSV pixels`, 'ok');
+});
+
+function parseCsv(text) {
+  const lines = text.trim().split(/\r?\n/);
+  if (lines.length < 2) return null;
+  const header = lines[0].split(',').map(h => h.trim());
+  const lonIdx = header.indexOf('lon'); const latIdx = header.indexOf('lat');
+  if (lonIdx < 0 || latIdx < 0) {
+    alert('CSV must contain lon and lat columns');
+    return null;
+  }
+  const rows = [];
+  for (let i = 1; i < lines.length; i++) {
+    const cols = lines[i].split(',');
+    if (cols.length <= Math.max(lonIdx, latIdx)) continue;
+    const lon = parseFloat(cols[lonIdx]); const lat = parseFloat(cols[latIdx]);
+    if (!isFinite(lon) || !isFinite(lat)) continue;
+    const row = {};
+    header.forEach((h, j) => { row[h] = cols[j] !== undefined ? cols[j] : ''; });
+    row.lon = lon; row.lat = lat;
+    rows.push(row);
+  }
+  return rows;
+}
+
+function addCsvLayer(rows) {
+  if (csvLayer) map.removeLayer(csvLayer);
+  const features = rows.map(r => ({
+    type: 'Feature',
+    geometry: { type: 'Point', coordinates: [r.lon, r.lat] },
+    properties: r,
+  }));
+  csvLayer = L.geoJSON({ type: 'FeatureCollection', features }, {
+    pointToLayer: (geo, latlng) => L.circleMarker(latlng, {
+      radius: 4, fillColor: '#6b7280', color: '#333', weight: 0.5, opacity: 1, fillOpacity: 0.6
+    }),
+    onEachFeature,
+  }).addTo(map);
+  fitTo(csvLayer);
+}
+
+// ============================ ML output load ============================
+document.getElementById('fileMl').addEventListener('change', async function (e) {
+  const file = e.target.files[0]; if (!file) return;
+  const text = await file.text();
+  let rows;
+  try {
+    const trimmed = text.trim();
+    if (trimmed.startsWith('{')) {
+      const gj = JSON.parse(trimmed);
+      rows = gj.features.map(f => {
+        const p = f.properties || {};
+        const c = f.geometry.coordinates;
+        return { lon: c[0], lat: c[1], ...p };
+      });
+    } else {
+      rows = parseCsv(text);
+    }
+  } catch (err) {
+    alert('Failed to parse ML output: ' + err.message);
+    return;
+  }
+  loadPredictions(rows);
+});
+
+function loadPredictions(rows) {
+  predictions = rows;
+  renderTable();
+  document.getElementById('resultsCount').textContent = `${rows.length} prediction${rows.length !== 1 ? 's' : ''} loaded`;
+  if (mlLayer) map.removeLayer(mlLayer);
+
+  // Apply default water mask to ML predictions too
+  const masked = maskWater ? rows.filter(r => {
+    const n20 = Number(r.ndvi2020);
+    const ndwi = r.ndwi == null || r.ndwi === '' ? null : Number(r.ndwi);
+    return isFinite(n20) && n20 >= 0.30 && (ndwi == null || (isFinite(ndwi) && ndwi <= 0));
+  }) : rows;
+
+  if (masked.length !== rows.length) {
+    setStatus('eeStatus', `Masked ${rows.length - masked.length} water/non-forest pixels; ${masked.length} shown`, 'warn');
+  }
+
+  mlLayer = L.geoJSON({
+    type: 'FeatureCollection',
+    features: masked.map(r => ({
+      type: 'Feature',
+      geometry: { type: 'Point', coordinates: [r.lon, r.lat] },
+      properties: {
+        ndvi2020: r.ndvi2020, ndvi2025: r.ndvi2025, qiyalik: r.qiyalik,
+        predicted_label_lost: r.predicted_label_lost, risk_score: r.risk_score,
+        risk_level: r.risk_level, region: r.region || 'global',
+      },
+    })),
+  }, {
+    pointToLayer: (geo, latlng) => L.circleMarker(latlng, styleFor(geo.properties)),
+    onEachFeature,
+  }).addTo(map);
+
+  fitTo(mlLayer);
+  document.getElementById('legend').style.display = 'block';
+  setStatus('eeStatus', `ML output: ${masked.length} pixels scored (${maskWater ? 'water masked' : 'raw'})`, 'ok');
+}
+
+// ============================ Region switching ============================
+document.getElementById('regionSelect').addEventListener('change', function () {
+  currentRegion = this.value;
+  document.getElementById('regionBadge').textContent = currentRegion.charAt(0).toUpperCase() + currentRegion.slice(1);
+  const cfg = REGIONS[currentRegion];
+  if (cfg) map.setView(cfg.center, cfg.zoom);
+});
+document.getElementById('btnApplyRegion').addEventListener('click', function () {
+  const cfg = REGIONS[currentRegion];
+  if (cfg) { map.setView(cfg.center, cfg.zoom); map.invalidateSize(); }
+});
+document.getElementById('btnFitDraw').addEventListener('click', function () {
+  if (drawnLayer.getLayers().length > 0) map.fitBounds(drawnLayer.getBounds());
+});
+
+// ============================ Earth Engine layer ============================
+document.getElementById('btnAddEe').addEventListener('click', function () {
+  const src = document.getElementById('eeSource').value;
+  const url = document.getElementById('eeTileUrl').value.trim();
+  if (src === 'none' && !url) {
+    setStatus('eeStatus', 'Select an EE source or paste a tile URL.', 'warn'); return;
+  }
+  if (eeLayer) { map.removeLayer(eeLayer); eeLayer = null; }
+  let tileUrl = url || `https://tiles.example.com/ee/${src}/{z}/{x}/{y}.png`;
+  eeLayer = L.tileLayer(tileUrl, { attribution: 'Earth Engine proxy layer', maxZoom: 18 }).addTo(map);
+  setStatus('eeStatus', `EE layer added: ${src || 'custom URL'}`, 'ok');
+});
+
+// ============================ Drawing / guardrails ============================
+document.getElementById('btnDraw').addEventListener('click', function () {
+  this.classList.toggle('active');
+});
+document.getElementById('btnClear').addEventListener('click', function () {
+  drawnLayer.clearLayers();
+  document.getElementById('drawHint').style.display = 'none';
+  setStatus('guardStatus', '', 'ok');
+});
+document.getElementById('btnCheckGuard').addEventListener('click', function () {
+  const layers = drawnLayer.getLayers();
+  if (layers.length === 0) { setStatus('guardStatus', 'No area drawn yet.', 'warn'); return; }
+  const areaKm2 = computeAreaKm2(layers[0]);
+  const inside = countPixelsInside(layers[0]);
+  let msg = `Drawn area: ${areaKm2.toFixed(2)} km². Pixels inside: ${inside}.`;
+  let kind = 'ok';
+  if (guardrails.maxAreaKm2 > 0 && areaKm2 > guardrails.maxAreaKm2) {
+    msg += ` WARNING: exceeds max area ${guardrails.maxAreaKm2} km².`; kind = 'warn';
+  }
+  if (guardrails.minPixels > 0 && inside < guardrails.minPixels) {
+    msg += ` WARNING: fewer than ${guardrails.minPixels} pixels inside.`; kind = 'warn';
+  }
+  setStatus('guardStatus', msg, kind);
+});
+document.getElementById('guardMinPixels').addEventListener('change', function () {
+  guardrails.minPixels = parseInt(this.value) || 0;
+});
+document.getElementById('guardMaxArea').addEventListener('change', function () {
+  guardrails.maxAreaKm2 = parseFloat(this.value) || 0;
+});
+document.getElementById('btnGuard').addEventListener('click', function () {
+  guardrails.enabled = !guardrails.enabled;
+  this.classList.toggle('active', guardrails.enabled);
+  setStatus('guardStatus', 'Guardrails ' + (guardrails.enabled ? 'enabled' : 'disabled'), guardrails.enabled ? 'ok' : 'warn');
+});
+document.getElementById('maskWater').addEventListener('change', function () {
+  maskWater = this.checked;
+  if (predictions.length) loadPredictions(predictions); // re-render with new mask
+});
+
+function updateDrawHint() {
+  const el = document.getElementById('drawHint');
+  if (drawnLayer.getLayers().length > 0) el.style.display = 'block';
+}
+
+function countPixelsInside(layer) {
+  if (!predictions || predictions.length === 0) return 0;
+  const latLngs = getLatLngs(layer);
+  if (!latLngs) return 0;
+  let cnt = 0;
+  for (const p of predictions) {
+    if (pointInPolygon([p.lon, p.lat], latLngs)) cnt++;
+  }
+  return cnt;
+}
+
+function getLatLngs(layer) {
+  if (layer instanceof L.Polygon) return layer.getLatLngs()[0].map(l => [l.lng, l.lat]);
+  if (layer instanceof L.Rectangle) {
+    const b = layer.getBounds();
+    return [[b.getWest(), b.getSouth()], [b.getEast(), b.getSouth()], [b.getEast(), b.getNorth()], [b.getWest(), b.getNorth()]];
+  }
+  return null;
+}
+
+function computeAreaKm2(layer) {
+  if (layer instanceof L.Rectangle) {
+    const b = layer.getBounds();
+    const d = 111.32;
+    const latRad = (b.getNorth() + b.getSouth()) / 2 * Math.PI / 180;
+    const kmPerLon = d * Math.cos(latRad);
+    return (b.getEast() - b.getWest()) * kmPerLon * (b.getNorth() - b.getSouth()) * d;
+  }
+  return 0;
+}
+
+function pointInPolygon(point, vs) {
+  let inside = false;
+  for (let i = 0, j = vs.length - 1; i < vs.length; j = i++) {
+    const xi = vs[i][0], yi = vs[i][1];
+    const xj = vs[j][0], yj = vs[j][1];
+    if ((yi > point[1]) !== (yj > point[1]) &&
+        (point[0] < (xj - xi) * (point[1] - yi) / (yj - yi) + xi)) inside = !inside;
+  }
+  return inside;
+}
+
+// ============================ ML run ============================
+document.getElementById('btnPredictNow').addEventListener('click', function () {
+  const file = document.getElementById('fileJoblib').files[0];
+  if (!file) { alert('Select a .joblib model bundle first.'); return; }
+  alert(
+    'Note: .joblib is a Python pickle bundle and cannot be loaded in the browser.\n\n' +
+    'Workflow:\n' +
+    '1) Export all pixels (lost + healthy) from GEE using arslanbobtahlil_hybrid_app.js\n' +
+    '2) python unified_deforestation_ml.py train --data-dir . --pixels all_pixels.csv --model-out unified_deforestation_model.joblib\n' +
+    '3) python unified_deforestation_ml.py predict --model unified_deforestation_model.joblib --input amirsoy.csv --region-name arslanbob --out-dir ./outputs\n' +
+    '4) Load outputs/predictions.csv here via "Load ML output (CSV / JSON)".'
+  );
+  setStatus('mlStatus', 'Model must be run with Python (joblib is a pickle format). See instructions above.', 'warn');
+});
+
+// ============================ Fit to layer ============================
+function fitTo(layer) {
+  try { map.fitBounds(layer.getBounds(), { padding: [40, 40] }); } catch (e) {}
+}
+
+// ============================ Table ============================
+function renderTable() {
+  const tbody = document.querySelector('#resultsTable tbody');
+  tbody.innerHTML = '';
+  const show = predictions.slice(0, 200);
+  for (const r of show) {
+    const tr = document.createElement('tr');
+    const cls = 'level-' + (r.risk_level || 'Low');
+    tr.innerHTML = `
+      <td>${r.lon != null ? Number(r.lon).toFixed(5) : ''}</td>
+      <td>${r.lat != null ? Number(r.lat).toFixed(5) : ''}</td>
+      <td>${r.ndvi2020 != null ? Number(r.ndvi2020).toFixed(4) : ''}</td>
+      <td>${r.ndvi2025 != null ? Number(r.ndvi2025).toFixed(4) : ''}</td>
+      <td>${r.qiyalik != null ? Number(r.qiyalik).toFixed(2) : ''}</td>
+      <td>${r.predicted_label_lost != null ? Number(r.predicted_label_lost) : ''}</td>
+      <td>${r.risk_score != null ? Number(r.risk_score).toFixed(1) : ''}</td>
+      <td class="${cls}">${r.risk_level || '-'}</td>
+    `;
+    tbody.appendChild(tr);
+  }
+  if (predictions.length > 200) {
+    const tr = document.createElement('tr');
+    tr.colSpan = 8;
+    tr.textContent = `... showing first 200 of ${predictions.length} rows`;
+    tr.style.textAlign = 'center'; tr.style.color = '#6b7280'; tr.style.fontSize = '11px';
+    tbody.appendChild(tr);
+  }
+}
+
+// ============================ Downloads ============================
+function downloadBlob(name, content, type) {
+  const blob = new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href = url; a.download = name; a.click();
+  URL.revokeObjectURL(url);
+}
+
+document.getElementById('btnDownloadCsv').addEventListener('click', function () {
+  if (!predictions.length) { alert('No predictions to download.'); return; }
+  const header = ['lon','lat','ndvi2020','ndvi2025','qiyalik','predicted_label_lost','risk_score','risk_level'];
+  const lines = [header.join(',')];
+  for (const r of predictions) {
+    lines.push(header.map(h => {
+      let v = r[h];
+      if (typeof v === 'number' && h !== 'predicted_label_lost') v = v.toFixed(h === 'risk_score' ? 1 : 4);
+      return String(v != null ? v : '');
+    }).join(','));
+  }
+  downloadBlob('ml_predictions.csv', lines.join('\n'), 'text/csv');
+});
+
+document.getElementById('btnDownloadGeojson').addEventListener('click', function () {
+  if (!predictions.length) { alert('No predictions to download.'); return; }
+  const gj = {
+    type: 'FeatureCollection',
+    features: predictions.map(r => ({
+      type: 'Feature',
+      geometry: { type: 'Point', coordinates: [r.lon, r.lat] },
+      properties: {
+        ndvi2020: r.ndvi2020, ndvi2025: r.ndvi2025, qiyalik: r.qiyalik,
+        predicted_label_lost: r.predicted_label_lost, risk_score: r.risk_score,
+        risk_level: r.risk_level, region: r.region || 'global',
+      },
+    })),
+  };
+  downloadBlob('ml_predictions.geojson', JSON.stringify(gj, null, 2), 'application/geo+json');
+});
+
+document.getElementById('btnClearLayers').addEventListener('click', function () {
+  if (csvLayer) { map.removeLayer(csvLayer); csvLayer = null; }
+  if (mlLayer) { map.removeLayer(mlLayer); mlLayer = null; }
+  if (eeLayer) { map.removeLayer(eeLayer); eeLayer = null; }
+  predictions = []; renderTable();
+  document.getElementById('resultsCount').textContent = 'No predictions loaded.';
+  setStatus('eeStatus', 'All layers cleared.', 'ok');
+});
+
+// ============================ Start ============================
+initMap();
+</script>
+</body>
+</html>
