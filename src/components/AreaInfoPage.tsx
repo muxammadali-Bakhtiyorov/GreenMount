@@ -199,7 +199,7 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
         <div className="bg-white border border-slate-200 rounded-md p-8 text-center space-y-4">
           <h1 className="text-lg font-bold text-slate-900">No Drafted Area Selected</h1>
           <p className="text-xs text-slate-600 max-w-md mx-auto leading-relaxed">
-            Draw a rectangle or polygon in either Option A (Deforestation Risk Prediction) or Option B (Current NDVI Condition), then open this page to inspect its full geographic and vegetation report.
+            Draw a rectangle or polygon in either Deforestation Risk or Current NDVI mode, then open this page to inspect its full geographic and vegetation report.
           </p>
           <button
             type="button"
@@ -324,7 +324,7 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
           <div>
             <h2 className="text-sm font-bold text-slate-900">
-              02. Current Vegetation Condition (Option B — Live Sentinel-2 NDVI)
+              02. Current Vegetation Condition (Live Sentinel-2 NDVI)
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               {ndviResult?.status === 'ok'
@@ -488,7 +488,7 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
           <div>
             <h2 className="text-sm font-bold text-slate-900">
-              03. Deforestation Risk Prediction (Option A — ML Model)
+              03. Deforestation Risk Prediction (ML Model)
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Relative risk ranking from 2020 Sentinel-2 baseline vegetation, NDWI, and SRTM terrain slope.

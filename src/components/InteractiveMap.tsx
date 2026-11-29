@@ -7,6 +7,7 @@ import {
   Info,
   Layers,
   Loader2,
+  LocateFixed,
   Pentagon,
   ShieldAlert,
   Trash2,
@@ -14,6 +15,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import uzbekistanBoundary from '../data/uzbekistanBoundary.json';
 import {
   computeGeodesicAreaHa,
   createBoxVertices,
@@ -32,12 +34,17 @@ import type {
 } from '../types/deforestation';
 import { NDVI_LEGEND_ITEMS, type AppMode, type NdviAnalyzeResult } from '../types/ndvi';
 
-type BasemapMode = 'map' | 'topo' | 'satellite';
+export type BasemapMode = 'map' | 'topo' | 'satellite';
 export type DrawMode = 'none' | 'box' | 'polygon';
 
+export interface MapViewport {
+  center: [number, number];
+  zoom: number;
+}
+
 // Center on Uzbekistan mountain / Charvak region (no pre-loaded predictions)
-const DEFAULT_CENTER: [number, number] = [41.32, 70.12];
-const DEFAULT_ZOOM = 10;
+export const DEFAULT_CENTER: [number, number] = [41.32, 70.12];
+export const DEFAULT_ZOOM = 10;
 
 function ndviToRgba(v: number): [number, number, number, number] {
   if (v < 0.1) return [185, 28, 28, 215];     // 0 - 0.1 Bare / Water (#b91c1c)
@@ -58,17 +65,19 @@ interface InteractiveMapProps {
   showMlLayer: boolean;
   showNdviLayer?: boolean;
   showDeclineLayer?: boolean;
-  autoAnalyze: boolean;
-  hasPendingShape: boolean;
   isPredicting: boolean;
   fitBoundsTrigger: number;
   fitShapeTrigger?: number;
+  initialViewport?: MapViewport;
+  onViewportChange?: (vp: MapViewport) => void;
+  basemap?: BasemapMode;
+  onBasemapChange?: (next: BasemapMode) => void;
+  showUzBoundary?: boolean;
+  onToggleUzBoundary?: (next: boolean) => void;
   externalDrawMode?: DrawMode;
   onDrawModeChange?: (next: DrawMode) => void;
   onToggleMlLayer: (next: boolean) => void;
   onToggleNdviLayer?: (next: boolean) => void;
-  onToggleAutoAnalyze: (next: boolean) => void;
-  onRunManualAnalyze: () => void;
   onShapeDrawn: (shape: DrawnShape) => void;
   onClearShape: () => void;
   onSelectRecord: (record: PredictionRecord) => void;
@@ -110,17 +119,19 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   showMlLayer,
   showNdviLayer = true,
   showDeclineLayer = true,
-  autoAnalyze,
-  hasPendingShape,
   isPredicting,
   fitBoundsTrigger,
   fitShapeTrigger = 0,
+  initialViewport,
+  onViewportChange,
+  basemap: controlledBasemap,
+  onBasemapChange,
+  showUzBoundary: controlledShowUzBoundary,
+  onToggleUzBoundary,
   externalDrawMode,
   onDrawModeChange,
   onToggleMlLayer,
   onToggleNdviLayer,
-  onToggleAutoAnalyze,
-  onRunManualAnalyze,
   onShapeDrawn,
   onClearShape,
   onSelectRecord,
@@ -131,24 +142,42 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   const topoLayerRef = useRef<L.TileLayer | null>(null);
   const satLayerRef = useRef<L.TileLayer | null>(null);
   const canvasRendererRef = useRef<L.Canvas | null>(null);
+  const uzBoundaryLayerRef = useRef<L.LayerGroup | null>(null);
   const cellsLayerRef = useRef<L.GeoJSON | null>(null);
   const ndviOverlayRef = useRef<L.ImageOverlay | null>(null);
   const declineOverlayRef = useRef<L.ImageOverlay | null>(null);
   const shapeLayerRef = useRef<L.LayerGroup | null>(null);
   const draftLayerRef = useRef<L.LayerGroup | null>(null);
 
-  const [basemap, setBasemap] = useState<BasemapMode>(mode === 'ndvi' ? 'satellite' : 'topo');
+  const [localBasemap, setLocalBasemap] = useState<BasemapMode>('topo');
+  const basemap = controlledBasemap ?? localBasemap;
+  const setBasemap = (next: BasemapMode) => {
+    setLocalBasemap(next);
+    onBasemapChange?.(next);
+  };
+  const [localShowUzBoundary, setLocalShowUzBoundary] = useState<boolean>(true);
+  const showUzBoundary = controlledShowUzBoundary ?? localShowUzBoundary;
+  const setShowUzBoundary = (next: boolean) => {
+    setLocalShowUzBoundary(next);
+    onToggleUzBoundary?.(next);
+  };
   const [drawMode, setDrawModeState] = useState<DrawMode>('none');
   const setDrawMode = (next: DrawMode) => {
     setDrawModeState(next);
     onDrawModeChange?.(next);
   };
   const [cursorCoords, setCursorCoords] = useState<LatLngPoint>({
-    lat: DEFAULT_CENTER[0],
-    lon: DEFAULT_CENTER[1],
+    lat: (initialViewport?.center ?? DEFAULT_CENTER)[0],
+    lon: (initialViewport?.center ?? DEFAULT_CENTER)[1],
   });
   const [draftPoints, setDraftPoints] = useState<LatLngPoint[]>([]);
   const [hoverPoint, setHoverPoint] = useState<LatLngPoint | null>(null);
+
+  const onViewportChangeRef = useRef(onViewportChange);
+  onViewportChangeRef.current = onViewportChange;
+  const initialViewportRef = useRef<MapViewport>(
+    initialViewport ?? { center: DEFAULT_CENTER, zoom: DEFAULT_ZOOM }
+  );
 
   const drawModeRef = useRef<DrawMode>(drawMode);
   drawModeRef.current = drawMode;
@@ -216,8 +245,8 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     const mapEl = containerRef.current;
 
     const map = L.map(mapEl, {
-      center: DEFAULT_CENTER,
-      zoom: DEFAULT_ZOOM,
+      center: initialViewportRef.current.center,
+      zoom: initialViewportRef.current.zoom,
       zoomControl: false,
       preferCanvas: false,
     });
@@ -258,9 +287,14 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     );
 
     osmBase.addTo(map);
-    topo.addTo(map);
+    if (basemap === 'topo') {
+      topo.addTo(map);
+    } else if (basemap === 'satellite') {
+      sat.addTo(map);
+    }
 
     const canvasRenderer = L.canvas({ padding: 0.5 });
+    const uzBoundaryGroup = L.layerGroup().addTo(map);
     const shapeGroup = L.layerGroup().addTo(map);
     const draftGroup = L.layerGroup().addTo(map);
 
@@ -269,8 +303,19 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     topoLayerRef.current = topo;
     satLayerRef.current = sat;
     canvasRendererRef.current = canvasRenderer;
+    uzBoundaryLayerRef.current = uzBoundaryGroup;
     shapeLayerRef.current = shapeGroup;
     draftLayerRef.current = draftGroup;
+
+    const saveViewport = () => {
+      const c = map.getCenter();
+      onViewportChangeRef.current?.({
+        center: [c.lat, c.lng],
+        zoom: map.getZoom(),
+      });
+    };
+    map.on('moveend', saveViewport);
+    map.on('zoomend', saveViewport);
 
     const resizeObs = new ResizeObserver(() => {
       map.invalidateSize({ pan: false });
@@ -475,6 +520,42 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       if (map.getZoom() > 18) map.setZoom(18);
     }
   }, [basemap]);
+
+  // Render Uzbekistan national boundary GeoJSON
+  useEffect(() => {
+    const group = uzBoundaryLayerRef.current;
+    const renderer = canvasRendererRef.current;
+    if (!group || !renderer) return;
+    group.clearLayers();
+
+    if (!showUzBoundary) return;
+
+    const isSat = basemap === 'satellite';
+    // Subtle outer casing for legibility across light/dark basemaps
+    L.geoJSON(uzbekistanBoundary as GeoJSON.GeoJsonObject, {
+      style: {
+        renderer,
+        color: isSat ? '#0f172a' : '#ffffff',
+        weight: 4,
+        opacity: isSat ? 0.55 : 0.75,
+        fill: false,
+        interactive: false,
+      },
+    }).addTo(group);
+
+    // Primary Uzbekistan border stroke
+    L.geoJSON(uzbekistanBoundary as GeoJSON.GeoJsonObject, {
+      style: {
+        renderer,
+        color: isSat ? '#38bdf8' : '#334155',
+        weight: 2,
+        opacity: 0.9,
+        dashArray: '6 4',
+        fill: false,
+        interactive: false,
+      },
+    }).addTo(group);
+  }, [showUzBoundary, basemap]);
 
   useEffect(() => {
     if (externalDrawMode !== undefined && externalDrawMode !== drawModeRef.current) {
@@ -878,40 +959,50 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
             </button>
           )}
 
-          {activeShape && drawMode === 'none' && hasPendingShape && !isPredicting && guardrail?.state !== 'blocked' && (
-            <button
-              type="button"
-              onClick={onRunManualAnalyze}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded bg-emerald-600 text-white hover:bg-emerald-700 whitespace-nowrap shrink-0"
-            >
-              Analyze ROI
-            </button>
-          )}
-
           {activeShape && drawMode === 'none' && (
-            <button
-              type="button"
-              onClick={onClearShape}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              Clear Shape
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const map = mapRef.current;
+                  if (!map || !activeShape) return;
+                  const [minLon, minLat, maxLon, maxLat] = activeShape.bbox;
+                  map.fitBounds(
+                    [
+                      [minLat, minLon],
+                      [maxLat, maxLon],
+                    ],
+                    { padding: [36, 36], maxZoom: 15 }
+                  );
+                }}
+                title="Zoom map to drawn area"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
+              >
+                <LocateFixed className="w-3.5 h-3.5" />
+                Focus Area
+              </button>
+              <button
+                type="button"
+                onClick={onClearShape}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Clear Shape
+              </button>
+            </>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          {mode === 'risk' && (
-            <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800 cursor-pointer whitespace-nowrap">
-              <input
-                type="checkbox"
-                checked={autoAnalyze}
-                onChange={(e) => onToggleAutoAnalyze(e.target.checked)}
-                className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
-              />
-              Auto-calculate
-            </label>
-          )}
+          <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800 cursor-pointer whitespace-nowrap">
+            <input
+              type="checkbox"
+              checked={showUzBoundary}
+              onChange={(e) => setShowUzBoundary(e.target.checked)}
+              className="rounded border-slate-300 text-slate-800 focus:ring-slate-600"
+            />
+            UZ Border
+          </label>
 
           {mode === 'risk' ? (
             <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800 cursor-pointer whitespace-nowrap">

@@ -122,7 +122,7 @@ export const PixelMetricsTable: React.FC<PixelMetricsTableProps> = ({
             ) : rows.length === 0 ? (
               <tr>
                 <td colSpan={7} className="py-6 text-center font-sans text-slate-500">
-                  No scored pixels yet. Draw a box or polygon on the map, or load a CSV/GeoJSON file.
+                  No scored pixels yet. Draw a box or polygon on the map to score 30 m forest cells.
                 </td>
               </tr>
             ) : (

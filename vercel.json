@@ -6,6 +6,12 @@
     "api/draft-predict.ts": {
       "maxDuration": 60,
       "includeFiles": "server/risk_model.js"
+    },
+    "api/ndvi-analyze.ts": {
+      "maxDuration": 60
+    },
+    "api/ndvi-geotiff.ts": {
+      "maxDuration": 60
     }
   },
   "rewrites": [

@@ -1,20 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowRight,
-  Code2,
+  BarChart3,
+  ChevronDown,
   Download,
-  FileCode2,
   FileText,
+  HelpCircle,
   Info,
   Loader2,
   Map as MapIcon,
   Trees,
-  Upload,
   X,
 } from 'lucide-react';
 import { AreaInfoPage } from './components/AreaInfoPage';
-import { InteractiveMap, type DrawMode } from './components/InteractiveMap';
+import {
+  DEFAULT_CENTER,
+  DEFAULT_ZOOM,
+  InteractiveMap,
+  type BasemapMode,
+  type DrawMode,
+  type MapViewport,
+} from './components/InteractiveMap';
+import { NdviChartsDrawer } from './components/NdviChartsDrawer';
 import { NdviOptionBPanel } from './components/NdviOptionBPanel';
 import { PipelineDrawer } from './components/PipelineDrawer';
 import { PixelMetricsTable } from './components/PixelMetricsTable';
@@ -24,7 +31,6 @@ import {
   evaluateAreaGuardrail,
   explainPrediction,
   MAX_AREA_KM2,
-  parseUploadedFileContent,
   RISK_COLORS,
   serializeCellsToGeoJson,
   serializePixelsCsv,
@@ -79,11 +85,11 @@ function readInitialPage(): AppPage {
 }
 
 export default function App() {
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const riskAbortRef = useRef<AbortController | null>(null);
   const ndviAbortRef = useRef<AbortController | null>(null);
   const drawDebounceRef = useRef<number | null>(null);
   const riskCacheRef = useRef<Map<string, CachedRiskResult>>(new Map());
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [mode, setMode] = useState<AppMode>('risk');
   const [page, setPageState] = useState<AppPage>(readInitialPage);
@@ -110,29 +116,32 @@ export default function App() {
     };
   }, []);
 
-  // Shared drafted ROI shape
+  // Shared drafted ROI shape & persistent map viewport
   const [activeShape, setActiveShape] = useState<DrawnShape | null>(null);
-  const [autoAnalyze, setAutoAnalyze] = useState<boolean>(true);
   const [drawMode, setDrawMode] = useState<DrawMode>('none');
   const [fitShapeTrigger, setFitShapeTrigger] = useState<number>(0);
-  const [fitBoundsTrigger, setFitBoundsTrigger] = useState<number>(0);
+  const [mapViewport, setMapViewport] = useState<MapViewport>({
+    center: DEFAULT_CENTER,
+    zoom: DEFAULT_ZOOM,
+  });
+  const [basemap, setBasemap] = useState<BasemapMode>('topo');
+  const [showUzBoundary, setShowUzBoundary] = useState<boolean>(true);
 
-  // Option A (Deforestation Risk) state
+  // Deforestation Risk state
   const [records, setRecords] = useState<PredictionRecord[]>([]);
   const [cells, setCells] = useState<ChoroplethCellFeature[]>([]);
   const [summary, setSummary] = useState<PredictionSummary | null>(null);
-  const [pendingRiskShape, setPendingRiskShape] = useState<DrawnShape | null>(null);
   const [guardrail, setGuardrail] = useState<GuardrailEvaluation | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showMlLayer, setShowMlLayer] = useState<boolean>(true);
   const [isPredicting, setIsPredicting] = useState<boolean>(false);
   const [riskSourceNote, setRiskSourceNote] = useState<string>(
-    'Option A — Draw a box or polygon to predict deforestation risk'
+    'Draw a box or polygon to predict deforestation risk'
   );
   const [emptyMessage, setEmptyMessage] = useState<string | null>(null);
   const [riskErrorMsg, setRiskErrorMsg] = useState<string | null>(null);
 
-  // Option B (Live NDVI Condition) state
+  // Current NDVI state
   const [ndviParams, setNdviParams] = useState<NdviQueryParams>({
     startDate: '2025-06-01',
     endDate: '2025-09-01',
@@ -140,16 +149,34 @@ export default function App() {
     baselineYear: null,
   });
   const [ndviResult, setNdviResult] = useState<NdviAnalyzeResult | null>(null);
-  const [pendingNdviShape, setPendingNdviShape] = useState<DrawnShape | null>(null);
   const [isNdviAnalyzing, setIsNdviAnalyzing] = useState<boolean>(false);
   const [ndviErrorMsg, setNdviErrorMsg] = useState<string | null>(null);
   const [showNdviLayer, setShowNdviLayer] = useState<boolean>(true);
   const [showDeclineLayer, setShowDeclineLayer] = useState<boolean>(true);
   const [downloadingFormat, setDownloadingFormat] = useState<'ndvi' | 's2' | 'diff' | null>(null);
 
-  // Drawer state
-  const [isPipelineOpen, setIsPipelineOpen] = useState<boolean>(false);
-  const [drawerTab, setDrawerTab] = useState<'pipeline' | 'gee'>('pipeline');
+  // Panels & Menus
+  const [isNdviPanelOpen, setIsNdviPanelOpen] = useState<boolean>(false);
+  const [isGuideOpen, setIsGuideOpen] = useState<boolean>(false);
+  const [isExportOpen, setIsExportOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!isExportOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setIsExportOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsExportOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isExportOpen]);
 
   const selectedRecord = useMemo(
     () => records.find((r) => r.id === selectedId) ?? null,
@@ -178,7 +205,7 @@ export default function App() {
     (w) => w.toLowerCase().includes('untested') || w.toLowerCase().includes('outside the range')
   );
 
-  // Option A execution
+  // Deforestation Risk execution
   const executeRiskPrediction = useCallback(async (shape: DrawnShape) => {
     if (riskAbortRef.current) {
       riskAbortRef.current.abort();
@@ -186,7 +213,6 @@ export default function App() {
     const controller = new AbortController();
     riskAbortRef.current = controller;
 
-    setPendingRiskShape(null);
     setRiskErrorMsg(null);
     setEmptyMessage(null);
     setSelectedId(null);
@@ -219,7 +245,7 @@ export default function App() {
       setRiskSourceNote(
         cached.summary.status === 'empty'
           ? EMPTY_AREA_MESSAGE
-          : `Cached · ${cached.cells.length} cells (${cached.records.length.toLocaleString()} pixels) in ${evalResult.areaKm2.toFixed(2)} km²`
+          : `${cached.cells.length} cells (${cached.records.length.toLocaleString()} pixels) in ${evalResult.areaKm2.toFixed(2)} km²`
       );
       return;
     }
@@ -293,7 +319,7 @@ export default function App() {
       setRecords([]);
       setCells([]);
       setSummary(null);
-      setRiskSourceNote('Option A — Draw a box or polygon to predict deforestation risk');
+      setRiskSourceNote('Draw a box or polygon to predict deforestation risk');
       setRiskErrorMsg(err instanceof Error ? err.message : 'Unable to reach /api/draft-predict.');
     } finally {
       if (!controller.signal.aborted) {
@@ -302,7 +328,7 @@ export default function App() {
     }
   }, []);
 
-  // Option B execution
+  // Current NDVI execution
   const executeNdviAnalyze = useCallback(
     async (shape: DrawnShape, params: NdviQueryParams) => {
       if (ndviAbortRef.current) {
@@ -311,7 +337,6 @@ export default function App() {
       const controller = new AbortController();
       ndviAbortRef.current = controller;
 
-      setPendingNdviShape(null);
       setNdviErrorMsg(null);
       setActiveShape(shape);
       setIsNdviAnalyzing(true);
@@ -357,7 +382,7 @@ export default function App() {
     []
   );
 
-  // Unified debounced draw handler routing strictly to active mode (Option A OR Option B)
+  // Unified auto-analyze on draw: runs active analysis + opens NDVI charts side panel immediately
   const handleShapeDrawn = useCallback(
     (shape: DrawnShape) => {
       if (drawDebounceRef.current !== null) {
@@ -366,92 +391,49 @@ export default function App() {
       }
 
       setActiveShape(shape);
+      setIsNdviPanelOpen(true);
 
       if (mode === 'risk') {
         const evalResult = evaluateAreaGuardrail(shape.areaHa, shape.bbox);
         setGuardrail(evalResult);
         setRiskErrorMsg(null);
+        setNdviErrorMsg(null);
         setEmptyMessage(null);
-
-        if (!autoAnalyze) {
-          setPendingRiskShape(shape);
-          setRecords([]);
-          setCells([]);
-          setSummary(null);
-          setRiskSourceNote(
-            evalResult.state === 'blocked'
-              ? `Blocked (${evalResult.areaKm2.toFixed(1)} km² > ${MAX_AREA_KM2} km²)`
-              : `Auto-calculate is OFF — click "Analyze ROI" (${evalResult.areaKm2.toFixed(2)} km²)`
-          );
-          return;
-        }
 
         if (evalResult.state === 'blocked') {
           void executeRiskPrediction(shape);
+          if (shape.areaHa / 100 <= 400) {
+            void executeNdviAnalyze(shape, ndviParams);
+          }
           return;
         }
 
         drawDebounceRef.current = window.setTimeout(() => {
           drawDebounceRef.current = null;
           void executeRiskPrediction(shape);
-        }, 250);
+          void executeNdviAnalyze(shape, ndviParams);
+        }, 200);
       } else {
         setGuardrail(null);
         setNdviErrorMsg(null);
-        if (!autoAnalyze) {
-          setPendingNdviShape(shape);
-          setNdviResult(null);
-          return;
-        }
         drawDebounceRef.current = window.setTimeout(() => {
           drawDebounceRef.current = null;
           void executeNdviAnalyze(shape, ndviParams);
-        }, 250);
+        }, 200);
       }
     },
-    [mode, autoAnalyze, executeRiskPrediction, executeNdviAnalyze, ndviParams]
+    [mode, executeRiskPrediction, executeNdviAnalyze, ndviParams]
   );
 
   const handleApplyGeoJsonShape = useCallback(
     (shape: DrawnShape) => {
       setActiveShape(shape);
+      setIsNdviPanelOpen(true);
       setFitShapeTrigger((n) => n + 1);
-      if (autoAnalyze) {
-        void executeNdviAnalyze(shape, ndviParams);
-      } else {
-        setPendingNdviShape(shape);
-        setNdviResult(null);
-      }
+      void executeNdviAnalyze(shape, ndviParams);
     },
-    [autoAnalyze, executeNdviAnalyze, ndviParams]
+    [executeNdviAnalyze, ndviParams]
   );
-
-  const handleToggleAutoAnalyze = useCallback(
-    (next: boolean) => {
-      setAutoAnalyze(next);
-      if (next) {
-        if (mode === 'risk' && pendingRiskShape) {
-          void executeRiskPrediction(pendingRiskShape);
-        } else if (mode === 'ndvi' && pendingNdviShape) {
-          void executeNdviAnalyze(pendingNdviShape, ndviParams);
-        }
-      } else if (drawDebounceRef.current !== null) {
-        window.clearTimeout(drawDebounceRef.current);
-        drawDebounceRef.current = null;
-      }
-    },
-    [mode, pendingRiskShape, pendingNdviShape, executeRiskPrediction, executeNdviAnalyze, ndviParams]
-  );
-
-  const handleRunManualAnalyze = useCallback(() => {
-    if (mode === 'risk') {
-      const target = pendingRiskShape ?? activeShape;
-      if (target) void executeRiskPrediction(target);
-    } else {
-      const target = pendingNdviShape ?? activeShape;
-      if (target) void executeNdviAnalyze(target, ndviParams);
-    }
-  }, [mode, pendingRiskShape, pendingNdviShape, activeShape, executeRiskPrediction, executeNdviAnalyze, ndviParams]);
 
   const handleDownloadGeoTiff = useCallback(
     async (format: 'ndvi' | 's2' | 'diff') => {
@@ -523,8 +505,6 @@ export default function App() {
       ndviAbortRef.current = null;
     }
     setActiveShape(null);
-    setPendingRiskShape(null);
-    setPendingNdviShape(null);
     setGuardrail(null);
     setSelectedId(null);
     setRecords([]);
@@ -533,57 +513,23 @@ export default function App() {
     setNdviResult(null);
     setIsPredicting(false);
     setIsNdviAnalyzing(false);
+    setIsNdviPanelOpen(false);
     setRiskErrorMsg(null);
     setNdviErrorMsg(null);
     setEmptyMessage(null);
     setDrawMode('none');
-    setRiskSourceNote('Option A — Draw a box or polygon to predict deforestation risk');
+    setRiskSourceNote('Draw a box or polygon to predict deforestation risk');
   }, []);
-
-  const handleLoadManualFile = useCallback(async (file: File) => {
-    setRiskErrorMsg(null);
-    setEmptyMessage(null);
-    try {
-      const text = await file.text();
-      const parsed = parseUploadedFileContent(text);
-      if (parsed.cells.length === 0 && parsed.records.length === 0) {
-        if (parsed.summary?.status === 'empty') {
-          setRecords([]);
-          setCells([]);
-          setSummary(parsed.summary);
-          setEmptyMessage(EMPTY_AREA_MESSAGE);
-          setRiskSourceNote(`${file.name} · ${EMPTY_AREA_MESSAGE}`);
-          return;
-        }
-        throw new Error('No valid rows or polygon cells found in file.');
-      }
-
-      setMode('risk');
-      setPage('workbench');
-      setRecords(parsed.records);
-      setCells(parsed.cells);
-      setSummary(parsed.summary);
-      setActiveShape(null);
-      setGuardrail(null);
-      setSelectedId(null);
-      setShowMlLayer(true);
-      setIsPipelineOpen(false);
-      setRiskSourceNote(
-        `${file.name} (${parsed.cells.length} cells · ${parsed.records.length.toLocaleString()} pixels)`
-      );
-      setFitBoundsTrigger((n) => n + 1);
-    } catch (err: unknown) {
-      setRiskErrorMsg(err instanceof Error ? err.message : 'Failed to parse uploaded file.');
-    }
-  }, [setPage]);
 
   const handleExportCsv = useCallback(() => {
     if (records.length === 0 || guardrail?.state === 'blocked') return;
+    setIsExportOpen(false);
     triggerDownload('pixels.csv', serializePixelsCsv(records), 'text/csv;charset=utf-8');
   }, [records, guardrail?.state]);
 
   const handleExportGeoJson = useCallback(() => {
     if (cells.length === 0 || guardrail?.state === 'blocked') return;
+    setIsExportOpen(false);
     triggerDownload(
       'cells.geojson',
       serializeCellsToGeoJson(cells),
@@ -593,6 +539,7 @@ export default function App() {
 
   const canExportCsv = records.length > 0 && guardrail?.state !== 'blocked';
   const canExportGeoJson = cells.length > 0 && guardrail?.state !== 'blocked';
+  const canExportAny = canExportCsv || canExportGeoJson;
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
@@ -602,12 +549,12 @@ export default function App() {
             <div className="w-7 h-7 sm:w-8 sm:h-8 rounded bg-slate-900 text-white flex items-center justify-center shrink-0">
               <Trees className="w-4 h-4 text-emerald-400" />
             </div>
-            <span className="text-sm font-bold tracking-tight text-slate-900 truncate">
-              Arslanbob Tahlil Workbench
+            <span className="text-sm font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
+              Arslanbob Tahlil
             </span>
           </div>
 
-          {/* Clear Option A vs Option B Mode Switcher */}
+          {/* Mode Switcher */}
           <div
             role="tablist"
             aria-label="Analysis mode"
@@ -621,13 +568,13 @@ export default function App() {
                 setMode('risk');
                 setPage('workbench');
               }}
-              className={`px-2.5 py-1 rounded font-semibold transition-colors whitespace-nowrap ${
+              className={`px-2.5 py-1 rounded font-semibold transition-colors whitespace-nowrap shrink-0 ${
                 page === 'workbench' && mode === 'risk'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Option A: Predict Deforestation
+              Deforestation Risk
             </button>
             <button
               type="button"
@@ -637,22 +584,22 @@ export default function App() {
                 setMode('ndvi');
                 setPage('workbench');
               }}
-              className={`px-2.5 py-1 rounded font-semibold transition-colors whitespace-nowrap ${
+              className={`px-2.5 py-1 rounded font-semibold transition-colors whitespace-nowrap shrink-0 ${
                 page === 'workbench' && mode === 'ndvi'
                   ? 'bg-white text-emerald-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Option B: Current NDVI
+              Current NDVI
             </button>
           </div>
 
-          {/* Separate Page Switcher: Drafted Area Info Page */}
+          {/* View Switcher */}
           <div className="inline-flex items-center p-0.5 bg-slate-100 border border-slate-200 rounded-md text-xs">
             <button
               type="button"
               onClick={() => setPage('workbench')}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded font-medium transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded font-medium transition-colors whitespace-nowrap shrink-0 ${
                 page === 'workbench'
                   ? 'bg-slate-900 text-white'
                   : 'text-slate-600 hover:text-slate-900'
@@ -664,7 +611,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setPage('area-info')}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded font-medium transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded font-medium transition-colors whitespace-nowrap shrink-0 ${
                 page === 'area-info'
                   ? 'bg-slate-900 text-white'
                   : 'text-slate-600 hover:text-slate-900'
@@ -677,77 +624,62 @@ export default function App() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".csv,.json,.geojson"
-            className="hidden"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) {
-                void handleLoadManualFile(file);
-                e.target.value = '';
-              }
-            }}
-          />
+        {/* Right Actions: Export Dropdown + '?' Guide Icon */}
+        <div className="flex items-center gap-2 shrink-0">
+          {mode === 'risk' && page === 'workbench' && (
+            <div ref={exportMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setIsExportOpen((open) => !open)}
+                disabled={!canExportAny}
+                aria-haspopup="menu"
+                aria-expanded={isExportOpen}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Export
+                <ChevronDown className="w-3.5 h-3.5 opacity-80" />
+              </button>
+
+              {isExportOpen && canExportAny && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-1.5 w-44 bg-white border border-slate-200 rounded-md shadow-lg py-1 z-50 text-xs"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handleExportCsv}
+                    disabled={!canExportCsv}
+                    className="w-full text-left px-3 py-1.5 text-slate-800 hover:bg-slate-50 disabled:opacity-40 flex items-center justify-between"
+                  >
+                    <span>Pixels CSV</span>
+                    <span className="font-mono text-[10px] text-slate-400">.csv</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handleExportGeoJson}
+                    disabled={!canExportGeoJson}
+                    className="w-full text-left px-3 py-1.5 text-slate-800 hover:bg-slate-50 disabled:opacity-40 flex items-center justify-between"
+                  >
+                    <span>Cells GeoJSON</span>
+                    <span className="font-mono text-[10px] text-slate-400">.geojson</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           <button
             type="button"
-            onClick={() => {
-              setDrawerTab('gee');
-              setIsPipelineOpen(true);
-            }}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded border border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100 whitespace-nowrap"
+            onClick={() => setIsGuideOpen(true)}
+            aria-label="Model & Guide"
+            title="Model & Guide"
+            className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors shrink-0"
           >
-            <Code2 className="w-3.5 h-3.5 text-emerald-700" />
-            GEE Script (.js)
+            <HelpCircle className="w-4 h-4" />
           </button>
-
-          {mode === 'risk' && page === 'workbench' && (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  setDrawerTab('pipeline');
-                  setIsPipelineOpen(true);
-                }}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 whitespace-nowrap"
-              >
-                <FileCode2 className="w-3.5 h-3.5 text-sky-700" />
-                Model &amp; Guide
-              </button>
-
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 whitespace-nowrap"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                Load CSV/GeoJSON
-              </button>
-
-              <button
-                type="button"
-                onClick={handleExportCsv}
-                disabled={!canExportCsv}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Pixels CSV
-              </button>
-
-              <button
-                type="button"
-                onClick={handleExportGeoJson}
-                disabled={!canExportGeoJson}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Cells GeoJSON
-              </button>
-            </>
-          )}
         </div>
       </header>
 
@@ -770,121 +702,187 @@ export default function App() {
           }}
           onDownloadGeoTiff={(fmt) => void handleDownloadGeoTiff(fmt)}
         />
-      ) : mode === 'risk' ? (
+      ) : (
         <>
-          {/* Option A Summary Strip */}
-          <div className="bg-white border-b border-slate-200 px-4 sm:px-6 py-1.5 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono">
-              {isPredicting && <Loader2 className="w-3.5 h-3.5 text-sky-700 animate-spin" />}
-              <span className="text-slate-900 font-medium">{riskSourceNote}</span>
-              <span className="text-slate-300">·</span>
-              <span>High cells: {cellCounts.high}</span>
-              <span className="text-slate-300">·</span>
-              <span>Medium cells: {cellCounts.medium}</span>
-              <span className="text-slate-300">·</span>
-              <span>Low cells: {cellCounts.low}</span>
-            </div>
-            <div className="flex items-center gap-3 font-mono text-slate-500">
-              <span>
-                {activeShape
-                  ? `Drafted ROI: ${activeShape.areaHa.toFixed(1)} ha (${(activeShape.areaHa / 100).toFixed(2)} km²)`
-                  : 'Click any cell on the map to inspect risk_score & share_high'}
-              </span>
-              {activeShape && (
-                <button
-                  type="button"
-                  onClick={() => setPage('area-info')}
-                  className="inline-flex items-center gap-1 font-sans font-semibold text-sky-700 hover:underline"
-                >
-                  Open Area Info
-                  <ArrowRight className="w-3 h-3" />
-                </button>
-              )}
-            </div>
-          </div>
-
-          {warnings.length > 0 && (
-            <div
-              role="region"
-              aria-label="Model warnings"
-              className={`mx-4 sm:mx-6 mt-3 px-3.5 py-2.5 rounded-md border text-xs flex items-start gap-2.5 ${
-                hasUntestedWarning
-                  ? 'bg-amber-50 border-amber-300 text-amber-950'
-                  : 'bg-sky-50 border-sky-200 text-sky-950'
-              }`}
-            >
-              <AlertTriangle
-                className={`w-4 h-4 shrink-0 mt-0.5 ${
-                  hasUntestedWarning ? 'text-amber-600' : 'text-sky-600'
-                }`}
-              />
-              <div className="space-y-1">
-                {hasUntestedWarning && (
-                  <div className="font-semibold">Untested Area / Out-of-Range Notice</div>
-                )}
-                <ul className="list-disc pl-4 space-y-0.5">
-                  {warnings.map((w, idx) => (
-                    <li key={idx}>{w}</li>
-                  ))}
-                </ul>
+          {mode === 'risk' && (
+            <>
+              {/* Deforestation Risk Summary Strip */}
+              <div className="bg-white border-b border-slate-200 px-4 sm:px-6 py-1.5 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono">
+                  {isPredicting && <Loader2 className="w-3.5 h-3.5 text-sky-700 animate-spin" />}
+                  <span className="text-slate-900 font-medium">{riskSourceNote}</span>
+                  <span className="text-slate-300">·</span>
+                  <span>High cells: {cellCounts.high}</span>
+                  <span className="text-slate-300">·</span>
+                  <span>Medium cells: {cellCounts.medium}</span>
+                  <span className="text-slate-300">·</span>
+                  <span>Low cells: {cellCounts.low}</span>
+                </div>
+                <div className="flex items-center gap-3 font-mono text-slate-500">
+                  <span>
+                    {activeShape
+                      ? `Selected Area: ${activeShape.areaHa.toFixed(1)} ha (${(activeShape.areaHa / 100).toFixed(2)} km²)`
+                      : 'Click any cell on the map to inspect risk score'}
+                  </span>
+                  {activeShape && !isNdviPanelOpen && (
+                    <button
+                      type="button"
+                      onClick={() => setIsNdviPanelOpen(true)}
+                      className="inline-flex items-center gap-1 font-sans font-semibold text-emerald-700 hover:text-emerald-900 hover:underline whitespace-nowrap"
+                    >
+                      <BarChart3 className="w-3.5 h-3.5" />
+                      NDVI Charts
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
-          )}
 
-          {emptyMessage && !riskErrorMsg && (
-            <div
-              role="status"
-              className="mx-4 sm:mx-6 mt-3 px-3.5 py-2.5 bg-slate-100 border border-slate-300 rounded-md text-xs text-slate-800 flex flex-wrap items-center justify-between gap-2"
-            >
-              <div className="flex items-center gap-2">
-                <Info className="w-4 h-4 text-slate-600 shrink-0" />
-                <span>{EMPTY_AREA_MESSAGE}</span>
-              </div>
-              {activeShape && (
-                <button
-                  type="button"
-                  onClick={handleClearShape}
-                  className="px-2.5 py-1 rounded bg-slate-800 text-white font-medium hover:bg-slate-700 shrink-0"
+              {warnings.length > 0 && (
+                <div
+                  role="region"
+                  aria-label="Model warnings"
+                  className={`mx-4 sm:mx-6 mt-3 px-3.5 py-2.5 rounded-md border text-xs flex items-start gap-2.5 ${
+                    hasUntestedWarning
+                      ? 'bg-amber-50 border-amber-300 text-amber-950'
+                      : 'bg-sky-50 border-sky-200 text-sky-950'
+                  }`}
                 >
-                  Clear Shape
-                </button>
+                  <AlertTriangle
+                    className={`w-4 h-4 shrink-0 mt-0.5 ${
+                      hasUntestedWarning ? 'text-amber-600' : 'text-sky-600'
+                    }`}
+                  />
+                  <div className="space-y-1">
+                    {hasUntestedWarning && (
+                      <div className="font-semibold">Untested Area / Out-of-Range Notice</div>
+                    )}
+                    <ul className="list-disc pl-4 space-y-0.5">
+                      {warnings.map((w, idx) => (
+                        <li key={idx}>{w}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
               )}
-            </div>
+
+              {emptyMessage && !riskErrorMsg && (
+                <div
+                  role="status"
+                  className="mx-4 sm:mx-6 mt-3 px-3.5 py-2.5 bg-slate-100 border border-slate-300 rounded-md text-xs text-slate-800 flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div className="flex items-center gap-2">
+                    <Info className="w-4 h-4 text-slate-600 shrink-0" />
+                    <span>{EMPTY_AREA_MESSAGE}</span>
+                  </div>
+                  {activeShape && (
+                    <button
+                      type="button"
+                      onClick={handleClearShape}
+                      className="px-2.5 py-1 rounded bg-slate-800 text-white font-medium hover:bg-slate-700 shrink-0"
+                    >
+                      Clear Shape
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {riskErrorMsg && (
+                <div
+                  role="alert"
+                  className="mx-4 sm:mx-6 mt-3 px-3 py-2 bg-red-50 border border-red-200 rounded text-xs text-red-900"
+                >
+                  {riskErrorMsg}
+                </div>
+              )}
+            </>
           )}
 
-          {riskErrorMsg && (
-            <div
-              role="alert"
-              className="mx-4 sm:mx-6 mt-3 px-3 py-2 bg-red-50 border border-red-200 rounded text-xs text-red-900"
-            >
-              {riskErrorMsg}
+          <main className="flex-1 max-w-[1600px] w-full mx-auto p-3 sm:p-4 space-y-4">
+            <div className="flex flex-col lg:flex-row gap-4 items-stretch">
+              {mode === 'ndvi' ? (
+                <NdviOptionBPanel
+                  key="ndvi-left-panel"
+                  queryParams={ndviParams}
+                  onChangeParams={(next) => {
+                    setNdviParams(next);
+                    if (activeShape) {
+                      void executeNdviAnalyze(activeShape, next);
+                    }
+                  }}
+                  drawMode={drawMode}
+                  onStartDrawBox={() => setDrawMode(drawMode === 'box' ? 'none' : 'box')}
+                  onStartDrawPolygon={() => setDrawMode(drawMode === 'polygon' ? 'none' : 'polygon')}
+                  onClearShape={handleClearShape}
+                  activeShape={activeShape}
+                  isAnalyzing={isNdviAnalyzing}
+                  downloadingFormat={downloadingFormat}
+                  result={ndviResult}
+                  errorMsg={ndviErrorMsg}
+                  onRunAnalyze={() => {
+                    if (activeShape) void executeNdviAnalyze(activeShape, ndviParams);
+                  }}
+                  onApplyGeoJsonShape={handleApplyGeoJsonShape}
+                  onDownloadGeoTiff={(fmt) => void handleDownloadGeoTiff(fmt)}
+                  showDeclineLayer={showDeclineLayer}
+                  onToggleDeclineLayer={setShowDeclineLayer}
+                />
+              ) : null}
+
+              <div key="persistent-map-stage" className="flex-1 min-w-0">
+                <InteractiveMap
+                  mode={mode}
+                  records={records}
+                  cells={cells}
+                  ndviResult={ndviResult}
+                  activeShape={activeShape}
+                  guardrail={mode === 'risk' ? guardrail : null}
+                  showMlLayer={showMlLayer}
+                  showNdviLayer={showNdviLayer}
+                  showDeclineLayer={showDeclineLayer}
+                  isPredicting={mode === 'risk' ? isPredicting : isNdviAnalyzing}
+                  fitBoundsTrigger={0}
+                  fitShapeTrigger={fitShapeTrigger}
+                  initialViewport={mapViewport}
+                  onViewportChange={setMapViewport}
+                  basemap={basemap}
+                  onBasemapChange={setBasemap}
+                  showUzBoundary={showUzBoundary}
+                  onToggleUzBoundary={setShowUzBoundary}
+                  externalDrawMode={drawMode}
+                  onDrawModeChange={setDrawMode}
+                  onToggleMlLayer={setShowMlLayer}
+                  onToggleNdviLayer={setShowNdviLayer}
+                  onShapeDrawn={handleShapeDrawn}
+                  onClearShape={handleClearShape}
+                  onSelectRecord={(r) => {
+                    if (mode === 'risk') setSelectedId(r.id);
+                  }}
+                />
+              </div>
+
+              {mode === 'risk' ? (
+                <NdviChartsDrawer
+                  key="ndvi-right-panel"
+                  isOpen={isNdviPanelOpen}
+                  onClose={() => setIsNdviPanelOpen(false)}
+                  activeShape={activeShape}
+                  queryParams={ndviParams}
+                  onChangeParams={(next) => {
+                    setNdviParams(next);
+                    if (activeShape) {
+                      void executeNdviAnalyze(activeShape, next);
+                    }
+                  }}
+                  isAnalyzing={isNdviAnalyzing}
+                  result={ndviResult}
+                  errorMsg={ndviErrorMsg}
+                  downloadingFormat={downloadingFormat}
+                  onDownloadGeoTiff={(fmt) => void handleDownloadGeoTiff(fmt)}
+                />
+              ) : null}
             </div>
-          )}
 
-          <main className="flex-1 max-w-[1440px] w-full mx-auto p-4 sm:p-5 space-y-4">
-            <InteractiveMap
-              mode="risk"
-              records={records}
-              cells={cells}
-              activeShape={activeShape}
-              guardrail={guardrail}
-              showMlLayer={showMlLayer}
-              autoAnalyze={autoAnalyze}
-              hasPendingShape={pendingRiskShape !== null}
-              isPredicting={isPredicting}
-              fitBoundsTrigger={fitBoundsTrigger}
-              fitShapeTrigger={fitShapeTrigger}
-              externalDrawMode={drawMode}
-              onDrawModeChange={setDrawMode}
-              onToggleMlLayer={setShowMlLayer}
-              onToggleAutoAnalyze={handleToggleAutoAnalyze}
-              onRunManualAnalyze={handleRunManualAnalyze}
-              onShapeDrawn={handleShapeDrawn}
-              onClearShape={handleClearShape}
-              onSelectRecord={(r) => setSelectedId(r.id)}
-            />
-
-            {selectedRecord && selectedReasoning && (
+            {mode === 'risk' && selectedRecord && selectedReasoning && (
               <section className="bg-white border border-slate-200 rounded-md px-4 py-3 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2 mb-2.5">
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -921,80 +919,21 @@ export default function App() {
               </section>
             )}
 
-            <PixelMetricsTable
-              records={records}
-              selectedId={selectedId}
-              isBlocked={guardrail?.state === 'blocked'}
-              onSelectRecord={(r) => setSelectedId(r.id)}
-            />
+            {mode === 'risk' && (
+              <PixelMetricsTable
+                records={records}
+                selectedId={selectedId}
+                isBlocked={guardrail?.state === 'blocked'}
+                onSelectRecord={(r) => setSelectedId(r.id)}
+              />
+            )}
           </main>
         </>
-      ) : (
-        /* Option B: Current NDVI & Live Vegetation Condition (Side-by-Side like GEE App) */
-        <main className="flex-1 max-w-[1600px] w-full mx-auto p-3 sm:p-4 flex flex-col lg:flex-row gap-3.5 items-stretch">
-          <NdviOptionBPanel
-            queryParams={ndviParams}
-            onChangeParams={(next) => {
-              setNdviParams(next);
-              if (activeShape && autoAnalyze) {
-                void executeNdviAnalyze(activeShape, next);
-              }
-            }}
-            autoAnalyze={autoAnalyze}
-            onToggleAutoAnalyze={handleToggleAutoAnalyze}
-            drawMode={drawMode}
-            onStartDrawBox={() => setDrawMode(drawMode === 'box' ? 'none' : 'box')}
-            onStartDrawPolygon={() => setDrawMode(drawMode === 'polygon' ? 'none' : 'polygon')}
-            onClearShape={handleClearShape}
-            activeShape={activeShape}
-            hasPendingShape={pendingNdviShape !== null}
-            isAnalyzing={isNdviAnalyzing}
-            downloadingFormat={downloadingFormat}
-            result={ndviResult}
-            errorMsg={ndviErrorMsg}
-            onRunAnalyze={handleRunManualAnalyze}
-            onApplyGeoJsonShape={handleApplyGeoJsonShape}
-            onDownloadGeoTiff={(fmt) => void handleDownloadGeoTiff(fmt)}
-            onOpenAreaInfoPage={() => setPage('area-info')}
-            showDeclineLayer={showDeclineLayer}
-            onToggleDeclineLayer={setShowDeclineLayer}
-          />
-
-          <div className="flex-1 min-w-0">
-            <InteractiveMap
-              mode="ndvi"
-              records={records}
-              cells={cells}
-              ndviResult={ndviResult}
-              activeShape={activeShape}
-              guardrail={null}
-              showMlLayer={false}
-              showNdviLayer={showNdviLayer}
-              showDeclineLayer={showDeclineLayer}
-              autoAnalyze={autoAnalyze}
-              hasPendingShape={pendingNdviShape !== null}
-              isPredicting={isNdviAnalyzing}
-              fitBoundsTrigger={fitBoundsTrigger}
-              fitShapeTrigger={fitShapeTrigger}
-              externalDrawMode={drawMode}
-              onDrawModeChange={setDrawMode}
-              onToggleMlLayer={setShowMlLayer}
-              onToggleNdviLayer={setShowNdviLayer}
-              onToggleAutoAnalyze={handleToggleAutoAnalyze}
-              onRunManualAnalyze={handleRunManualAnalyze}
-              onShapeDrawn={handleShapeDrawn}
-              onClearShape={handleClearShape}
-              onSelectRecord={() => {}}
-            />
-          </div>
-        </main>
       )}
 
       <PipelineDrawer
-        isOpen={isPipelineOpen}
-        initialTab={drawerTab}
-        onClose={() => setIsPipelineOpen(false)}
-        onUploadCsvClick={() => fileInputRef.current?.click()}
+        isOpen={isGuideOpen}
+        onClose={() => setIsGuideOpen(false)}
       />
     </div>
   );
