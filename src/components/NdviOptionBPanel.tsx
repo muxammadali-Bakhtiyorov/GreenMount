@@ -82,108 +82,12 @@ export const NdviOptionBPanel: React.FC<NdviOptionBPanelProps> = ({
       aria-label="Current NDVI Controls and Results"
       className="w-full lg:w-[390px] xl:w-[410px] shrink-0 bg-white border border-slate-200 rounded-md flex flex-col overflow-hidden"
     >
-      {/* 1. Date & Cloud Window */}
-      <div className="p-3.5 border-b border-slate-200 space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-bold text-slate-900">
-            1. Imagery Window &amp; Cloud Filter
-          </span>
-          {activeShape && (
-            <button
-              type="button"
-              onClick={onRunAnalyze}
-              disabled={isAnalyzing}
-              className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-700 hover:text-slate-900 disabled:opacity-40"
-              title="Refresh NDVI analysis"
-            >
-              <RefreshCw className={`w-3 h-3 ${isAnalyzing ? 'animate-spin' : ''}`} />
-              Refresh
-            </button>
-          )}
-        </div>
 
-        <div className="grid grid-cols-[1fr_1fr_64px] gap-1.5">
-          <div>
-            <label className="block text-[10px] text-slate-500 mb-0.5">Start Date</label>
-            <input
-              type="date"
-              value={queryParams.startDate}
-              onChange={(e) =>
-                onChangeParams({ ...queryParams, startDate: e.target.value })
-              }
-              className="w-full px-2 py-1 text-xs font-mono border border-slate-300 rounded bg-white text-slate-900"
-            />
-          </div>
-          <div>
-            <label className="block text-[10px] text-slate-500 mb-0.5">End Date</label>
-            <input
-              type="date"
-              value={queryParams.endDate}
-              onChange={(e) =>
-                onChangeParams({ ...queryParams, endDate: e.target.value })
-              }
-              className="w-full px-2 py-1 text-xs font-mono border border-slate-300 rounded bg-white text-slate-900"
-            />
-          </div>
-          <div>
-            <label className="block text-[10px] text-slate-500 mb-0.5">Cloud %</label>
-            <input
-              type="number"
-              min={5}
-              max={95}
-              value={queryParams.maxCloud}
-              onChange={(e) =>
-                onChangeParams({
-                  ...queryParams,
-                  maxCloud: Math.max(5, Math.min(95, Number(e.target.value) || 20)),
-                })
-              }
-              className="w-full px-2 py-1 text-xs font-mono border border-slate-300 rounded bg-white text-slate-900"
-            />
-          </div>
-        </div>
-
-        {/* Optional Change Comparison */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-          <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={queryParams.baselineYear !== null}
-              onChange={(e) =>
-                onChangeParams({
-                  ...queryParams,
-                  baselineYear: e.target.checked ? 2020 : null,
-                })
-              }
-              className="rounded border-slate-300 text-sky-700 focus:ring-sky-600"
-            />
-            Compare vs baseline year
-          </label>
-          {queryParams.baselineYear !== null && (
-            <select
-              value={queryParams.baselineYear}
-              onChange={(e) =>
-                onChangeParams({
-                  ...queryParams,
-                  baselineYear: Number(e.target.value),
-                })
-              }
-              className="px-2 py-0.5 text-xs font-mono border border-slate-300 rounded bg-white text-slate-900"
-            >
-              {[2019, 2020, 2021, 2022, 2023, 2024].map((yr) => (
-                <option key={yr} value={yr}>
-                  {yr}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-      </div>
 
       {/* 2. Draw or Paste GeoJSON */}
       <div className="p-3.5 border-b border-slate-200 space-y-2.5">
         <div className="text-xs font-bold text-slate-900">
-          2. Draw or Paste Area
+          Draw or Paste Area
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <button
@@ -265,6 +169,22 @@ export const NdviOptionBPanel: React.FC<NdviOptionBPanelProps> = ({
         {!activeShape && !isAnalyzing && !result && (
           <div className="text-slate-500 leading-relaxed py-4">
             Draw a rectangle or polygon on the map (or paste GeoJSON) to inspect current Sentinel-2 NDVI, vegetation classes in hectares, time-series trends, and GeoTIFF exports.
+          </div>
+        )}
+
+        {activeShape && !isAnalyzing && !result && (
+          <div className="space-y-2.5 py-4">
+            <div className="text-slate-800 font-medium text-xs">
+              Area selected ({activeShape.areaHa.toFixed(1)} ha). Click below to run Current NDVI analysis:
+            </div>
+            <button
+              type="button"
+              onClick={onRunAnalyze}
+              className="w-full py-2.5 px-3 bg-emerald-700 text-white font-semibold rounded hover:bg-emerald-800 text-xs flex items-center justify-center gap-1.5 shadow-xs"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Run Current NDVI Analysis
+            </button>
           </div>
         )}
 

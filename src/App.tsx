@@ -9,9 +9,11 @@ import {
   Info,
   Loader2,
   Map as MapIcon,
+  Play,
   Trees,
   X,
 } from 'lucide-react';
+import { translations, type Language } from './lib/i18n';
 import { AreaInfoPage } from './components/AreaInfoPage';
 import {
   DEFAULT_CENTER,
@@ -92,6 +94,7 @@ export default function App() {
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [mode, setMode] = useState<AppMode>('risk');
+  const [lang, setLang] = useState<Language>('uz');
   const [page, setPageState] = useState<AppPage>(readInitialPage);
 
   const setPage = useCallback((next: AppPage) => {
@@ -143,8 +146,8 @@ export default function App() {
 
   // Current NDVI state
   const [ndviParams, setNdviParams] = useState<NdviQueryParams>({
-    startDate: '2025-06-01',
-    endDate: '2025-09-01',
+    startDate: '2025-03-01',
+    endDate: '2025-04-30',
     maxCloud: 20,
     baselineYear: null,
   });
@@ -382,7 +385,7 @@ export default function App() {
     []
   );
 
-  // Unified auto-analyze on draw: runs active analysis + opens NDVI charts side panel immediately
+  // Shape drawn: sets shape and guardrail without auto-fetching until user clicks analyze
   const handleShapeDrawn = useCallback(
     (shape: DrawnShape) => {
       if (drawDebounceRef.current !== null) {
@@ -393,36 +396,17 @@ export default function App() {
       setActiveShape(shape);
       setIsNdviPanelOpen(true);
 
-      if (mode === 'risk') {
-        const evalResult = evaluateAreaGuardrail(shape.areaHa, shape.bbox);
-        setGuardrail(evalResult);
-        setRiskErrorMsg(null);
-        setNdviErrorMsg(null);
-        setEmptyMessage(null);
-
-        if (evalResult.state === 'blocked') {
-          void executeRiskPrediction(shape);
-          if (shape.areaHa / 100 <= 400) {
-            void executeNdviAnalyze(shape, ndviParams);
-          }
-          return;
-        }
-
-        drawDebounceRef.current = window.setTimeout(() => {
-          drawDebounceRef.current = null;
-          void executeRiskPrediction(shape);
-          void executeNdviAnalyze(shape, ndviParams);
-        }, 200);
-      } else {
-        setGuardrail(null);
-        setNdviErrorMsg(null);
-        drawDebounceRef.current = window.setTimeout(() => {
-          drawDebounceRef.current = null;
-          void executeNdviAnalyze(shape, ndviParams);
-        }, 200);
-      }
+      const evalResult = evaluateAreaGuardrail(shape.areaHa, shape.bbox);
+      setGuardrail(evalResult);
+      setRiskErrorMsg(null);
+      setNdviErrorMsg(null);
+      setEmptyMessage(null);
+      setRecords([]);
+      setCells([]);
+      setSummary(null);
+      setNdviResult(null);
     },
-    [mode, executeRiskPrediction, executeNdviAnalyze, ndviParams]
+    []
   );
 
   const handleApplyGeoJsonShape = useCallback(
@@ -550,7 +534,7 @@ export default function App() {
               <Trees className="w-4 h-4 text-emerald-400" />
             </div>
             <span className="text-sm font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-              Arslanbob Tahlil
+              {translations[lang].appTitle}
             </span>
           </div>
 
@@ -574,7 +558,7 @@ export default function App() {
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Deforestation Risk
+              {translations[lang].riskMode}
             </button>
             <button
               type="button"
@@ -590,7 +574,7 @@ export default function App() {
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Current NDVI
+              {translations[lang].ndviMode}
             </button>
           </div>
 
@@ -606,7 +590,7 @@ export default function App() {
               }`}
             >
               <MapIcon className="w-3.5 h-3.5" />
-              Map
+              {translations[lang].map}
             </button>
             <button
               type="button"
@@ -618,14 +602,23 @@ export default function App() {
               }`}
             >
               <FileText className="w-3.5 h-3.5" />
-              Area Info
+              {translations[lang].areaInfo}
               {activeShape ? ` (${activeShape.areaHa.toFixed(0)} ha)` : ''}
             </button>
           </div>
         </div>
 
-        {/* Right Actions: Export Dropdown + '?' Guide Icon */}
+        {/* Right Actions: Export Dropdown + Language Toggle + Guide Icon */}
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setLang(lang === 'en' ? 'uz' : 'en')}
+            className="px-2.5 py-1 text-xs font-semibold rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition-colors shrink-0"
+            title="Switch Language / Tilni O'zgartirish"
+          >
+            {lang === 'en' ? "O'zbekcha" : 'English'}
+          </button>
+
           {mode === 'risk' && page === 'workbench' && (
             <div ref={exportMenuRef} className="relative">
               <button
@@ -637,7 +630,7 @@ export default function App() {
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap shrink-0"
               >
                 <Download className="w-3.5 h-3.5" />
-                Export
+                {translations[lang].export}
                 <ChevronDown className="w-3.5 h-3.5 opacity-80" />
               </button>
 
@@ -653,7 +646,7 @@ export default function App() {
                     disabled={!canExportCsv}
                     className="w-full text-left px-3 py-1.5 text-slate-800 hover:bg-slate-50 disabled:opacity-40 flex items-center justify-between"
                   >
-                    <span>Pixels CSV</span>
+                    <span>{translations[lang].pixelsCsv}</span>
                     <span className="font-mono text-[10px] text-slate-400">.csv</span>
                   </button>
                   <button
@@ -663,7 +656,7 @@ export default function App() {
                     disabled={!canExportGeoJson}
                     className="w-full text-left px-3 py-1.5 text-slate-800 hover:bg-slate-50 disabled:opacity-40 flex items-center justify-between"
                   >
-                    <span>Cells GeoJSON</span>
+                    <span>{translations[lang].cellsGeoJson}</span>
                     <span className="font-mono text-[10px] text-slate-400">.geojson</span>
                   </button>
                 </div>
@@ -706,6 +699,23 @@ export default function App() {
         <>
           {mode === 'risk' && (
             <>
+              {mode === 'risk' && activeShape && records.length === 0 && !isPredicting && (
+                <div className="mx-4 sm:mx-6 mt-3 px-4 py-3 bg-emerald-50 border border-emerald-300 rounded-md flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-2 text-emerald-950 font-medium">
+                    <Trees className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <span>{translations[lang].runRiskDesc}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void executeRiskPrediction(activeShape)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-700 text-white font-semibold rounded hover:bg-emerald-800 shadow-xs"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    {translations[lang].runRisk}
+                  </button>
+                </div>
+              )}
+
               {/* Deforestation Risk Summary Strip */}
               <div className="bg-white border-b border-slate-200 px-4 sm:px-6 py-1.5 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono">

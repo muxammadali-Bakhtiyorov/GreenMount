@@ -161,6 +161,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     setLocalShowUzBoundary(next);
     onToggleUzBoundary?.(next);
   };
+  const [mlLayerOpacity, setMlLayerOpacity] = useState<number>(0.75);
   const [drawMode, setDrawModeState] = useState<DrawMode>('none');
   const setDrawMode = (next: DrawMode) => {
     setDrawModeState(next);
@@ -733,8 +734,8 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
             fillColor: RISK_COLORS[level] ?? '#9ca3af',
             color: '#334155',
             weight: 0.6,
-            opacity: 0.75,
-            fillOpacity: 0.62,
+            opacity: Math.min(1, mlLayerOpacity + 0.15),
+            fillOpacity: mlLayerOpacity,
           };
         },
         onEachFeature: (feat, layer) => {
@@ -766,7 +767,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     ).addTo(map);
 
     cellsLayerRef.current = geojsonLayer;
-  }, [mode, cells, showMlLayer]);
+  }, [mode, cells, showMlLayer, mlLayerOpacity]);
 
   // Render Option B Live NDVI & Decline Raster Overlays ONLY when mode === 'ndvi'
   useEffect(() => {
@@ -1005,16 +1006,34 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
           </label>
 
           {mode === 'risk' ? (
-            <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800 cursor-pointer whitespace-nowrap">
-              <input
-                type="checkbox"
-                checked={showMlLayer}
-                onChange={(e) => onToggleMlLayer(e.target.checked)}
-                className="rounded border-slate-300 text-sky-700 focus:ring-sky-600"
-              />
-              <Layers className="w-3.5 h-3.5 text-slate-500" />
-              Risk Cells
-            </label>
+            <div className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 whitespace-nowrap">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showMlLayer}
+                  onChange={(e) => onToggleMlLayer(e.target.checked)}
+                  className="rounded border-slate-300 text-sky-700 focus:ring-sky-600"
+                />
+                <Layers className="w-3.5 h-3.5 text-slate-500" />
+                Risk Cells
+              </label>
+              {showMlLayer && (
+                <div className="inline-flex items-center gap-1.5 pl-2 border-l border-slate-300">
+                  <span className="text-[11px] text-slate-500">Opacity:</span>
+                  <input
+                    type="range"
+                    min={0.1}
+                    max={1.0}
+                    step={0.05}
+                    value={mlLayerOpacity}
+                    onChange={(e) => setMlLayerOpacity(Number(e.target.value))}
+                    className="w-20 accent-sky-700 cursor-pointer"
+                    title="Adjust heatmap opacity"
+                  />
+                  <span className="font-mono text-[11px] text-slate-600 w-8">{Math.round(mlLayerOpacity * 100)}%</span>
+                </div>
+              )}
+            </div>
           ) : (
             <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800 cursor-pointer whitespace-nowrap">
               <input

@@ -57,42 +57,7 @@ export const NdviChartsDrawer: React.FC<NdviChartsDrawerProps> = ({
         </button>
       </div>
 
-      <div className="px-3.5 py-2.5 border-b border-slate-200 grid grid-cols-[1fr_1fr_58px] gap-1.5 shrink-0">
-        <div>
-          <label className="block text-[10px] text-slate-500 mb-0.5">Start Date</label>
-          <input
-            type="date"
-            value={queryParams.startDate}
-            onChange={(e) => onChangeParams({ ...queryParams, startDate: e.target.value })}
-            className="w-full px-2 py-1 text-[11px] font-mono border border-slate-300 rounded bg-white text-slate-900"
-          />
-        </div>
-        <div>
-          <label className="block text-[10px] text-slate-500 mb-0.5">End Date</label>
-          <input
-            type="date"
-            value={queryParams.endDate}
-            onChange={(e) => onChangeParams({ ...queryParams, endDate: e.target.value })}
-            className="w-full px-2 py-1 text-[11px] font-mono border border-slate-300 rounded bg-white text-slate-900"
-          />
-        </div>
-        <div>
-          <label className="block text-[10px] text-slate-500 mb-0.5">Cloud %</label>
-          <input
-            type="number"
-            min={5}
-            max={95}
-            value={queryParams.maxCloud}
-            onChange={(e) =>
-              onChangeParams({
-                ...queryParams,
-                maxCloud: Math.max(5, Math.min(95, Number(e.target.value) || 20)),
-              })
-            }
-            className="w-full px-2 py-1 text-[11px] font-mono border border-slate-300 rounded bg-white text-slate-900"
-          />
-        </div>
-      </div>
+
 
       <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
         {isAnalyzing && (

@@ -217,8 +217,8 @@ async function searchStacScenes(
   maxCloud: number,
   maxScenes: number
 ): Promise<StacFeature[]> {
-  const cleanStart = /^\d{4}-\d{2}-\d{2}$/.test(startDate) ? startDate : '2025-06-01';
-  const cleanEnd = /^\d{4}-\d{2}-\d{2}$/.test(endDate) ? endDate : '2025-09-01';
+  const cleanStart = /^\d{4}-\d{2}-\d{2}$/.test(startDate) ? startDate : '2025-03-01';
+  const cleanEnd = /^\d{4}-\d{2}-\d{2}$/.test(endDate) ? endDate : '2025-04-30';
   const cloudCap = Math.max(5, Math.min(95, Number.isFinite(maxCloud) ? maxCloud : 20));
 
   for (const threshold of [cloudCap, Math.min(95, cloudCap + 25)]) {
@@ -337,8 +337,8 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
   const {
     bbox,
     polygon,
-    startDate = '2025-06-01',
-    endDate = '2025-09-01',
+    startDate = '2025-03-01',
+    endDate = '2025-04-30',
     maxCloud = 20,
     baselineYear = null,
   } = input;
