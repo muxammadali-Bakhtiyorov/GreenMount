@@ -1,16 +1,20 @@
 import React, { useState } from 'react';
+import { translations, type Language } from '../lib/i18n';
 import type { NdviTimePoint, NdviVegClassStat } from '../types/ndvi';
 
 interface NdviClassBarChartProps {
   classes: NdviVegClassStat[];
   height?: number;
+  lang?: Language;
 }
 
 export const NdviClassBarChart: React.FC<NdviClassBarChartProps> = ({
   classes,
   height = 175,
+  lang = 'en',
 }) => {
   if (classes.length === 0) return null;
+  const t = translations[lang];
 
   const width = 340;
   const padLeft = 42;
@@ -28,13 +32,13 @@ export const NdviClassBarChart: React.FC<NdviClassBarChartProps> = ({
   return (
     <div className="w-full">
       <div className="text-[11px] font-semibold text-slate-800 mb-1">
-        Area by NDVI Class (ha)
+        {t.areaByNdviClass}
       </div>
       <svg
         viewBox={`0 0 ${width} ${height}`}
         className="w-full h-auto block select-none"
         role="img"
-        aria-label="Area in hectares by NDVI vegetation class"
+        aria-label={t.areaByNdviClass}
       >
         {yTicks.map((tick, idx) => {
           const y = padTop + plotH - (tick / maxHa) * plotH;
@@ -119,18 +123,21 @@ export const NdviClassBarChart: React.FC<NdviClassBarChartProps> = ({
 interface NdviTimeSeriesChartProps {
   points: NdviTimePoint[];
   height?: number;
+  lang?: Language;
 }
 
 export const NdviTimeSeriesChart: React.FC<NdviTimeSeriesChartProps> = ({
   points,
   height = 170,
+  lang = 'en',
 }) => {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const t = translations[lang];
 
   if (points.length === 0) {
     return (
       <div className="text-[11px] text-slate-500 py-3">
-        No per-scene NDVI time-series observations available.
+        {t.noTimeSeries}
       </div>
     );
   }
@@ -167,11 +174,11 @@ export const NdviTimeSeriesChart: React.FC<NdviTimeSeriesChartProps> = ({
     <div className="w-full">
       <div className="flex items-center justify-between gap-2 mb-1">
         <span className="text-[11px] font-semibold text-slate-800">
-          NDVI Over Time ({points.length} scenes)
+          {t.ndviOverTime} ({points.length} {t.scenesUnit})
         </span>
         {hovered && (
           <span className="text-[10px] font-mono text-emerald-800 tabular-nums">
-            {hovered.pt.date} · {hovered.pt.meanNdvi.toFixed(3)} ({hovered.pt.cloudCover}% cloud)
+            {hovered.pt.date} · {hovered.pt.meanNdvi.toFixed(3)} ({hovered.pt.cloudCover}% {t.cloudSuffix})
           </span>
         )}
       </div>
@@ -180,7 +187,7 @@ export const NdviTimeSeriesChart: React.FC<NdviTimeSeriesChartProps> = ({
         viewBox={`0 0 ${width} ${height}`}
         className="w-full h-auto block select-none"
         role="img"
-        aria-label="NDVI time series across Sentinel-2 scene dates"
+        aria-label={t.ndviOverTime}
         onMouseLeave={() => setHoveredIdx(null)}
       >
         {yTicks.map((tick, idx) => {
@@ -246,7 +253,7 @@ export const NdviTimeSeriesChart: React.FC<NdviTimeSeriesChartProps> = ({
                 onMouseEnter={() => setHoveredIdx(idx)}
               >
                 <title>
-                  {`${c.pt.date}: Mean NDVI ${c.pt.meanNdvi.toFixed(3)} (cloud ${c.pt.cloudCover}%)`}
+                  {`${c.pt.date}: ${t.mean} NDVI ${c.pt.meanNdvi.toFixed(3)} (${t.cloudSuffix} ${c.pt.cloudCover}%)`}
                 </title>
               </circle>
             </g>

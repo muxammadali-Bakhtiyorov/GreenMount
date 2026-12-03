@@ -4,11 +4,26 @@ import {
   ArrowLeft,
   Check,
   Copy,
+  Crosshair,
   Download,
   Loader2,
   Play,
 } from 'lucide-react';
+import { translations, type Language } from '../lib/i18n';
 import { triggerDownload } from '../lib/predictions';
+import {
+  REGION_META,
+  REGION_ORDER,
+  serializeGrid1KmToCsv,
+  serializeGrid1KmToGeoJson,
+  TIER_COLORS,
+  TIER_ORDER,
+  VALIDATION_METRICS,
+} from '../lib/risk2030Data';
+import {
+  buildTerritorialHotspotImage,
+  buildTerritorialRiskImage,
+} from '../lib/territorialOverlay';
 import type {
   ChoroplethCellFeature,
   DrawnShape,
@@ -16,10 +31,36 @@ import type {
   PredictionSummary,
 } from '../types/deforestation';
 import type { NdviAnalyzeResult } from '../types/ndvi';
+import type {
+  HighRiskPixel,
+  RegionId,
+  RegionSummaryRow,
+  RegionTierBreakdown,
+  RiskGridCell1Km,
+  ShapeRiskAnalysis,
+} from '../types/risk2030';
+import { HighRiskPixelsTable } from './HighRiskPixelsTable';
 import { NdviClassBarChart, NdviTimeSeriesChart } from './NdviCharts';
+import { RegionalDashboard } from './RegionalDashboard';
 
 interface AreaInfoPageProps {
+  lang?: Language;
+  // 2025->2030 Regional Report props
+  regionSummaries: RegionSummaryRow[];
+  gridCells1Km: RiskGridCell1Km[];
+  highRiskPixels: HighRiskPixel[];
+  isLoadingHotspots: boolean;
+  selectedHotspotPixelId: string | null;
+  tierBreakdowns: Record<RegionId, RegionTierBreakdown>;
+  reportRegion: RegionId;
+  onChangeReportRegion: (region: RegionId) => void;
+  onFocusRegionOnMap: (region: RegionId) => void;
+  onLoadHotspots: () => void;
+  onSelectPixelOnMap: (px: HighRiskPixel) => void;
+  onOpenMethodology: () => void;
+  // Drafted custom ROI props
   activeShape: DrawnShape | null;
+  shapeAnalysis?: ShapeRiskAnalysis | null;
   ndviResult: NdviAnalyzeResult | null;
   isNdviAnalyzing: boolean;
   riskRecords: PredictionRecord[];
@@ -52,7 +93,21 @@ function computePerimeterKm(vertices: { lat: number; lon: number }[]): number {
 }
 
 export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
+  lang = 'en',
+  regionSummaries,
+  gridCells1Km,
+  highRiskPixels,
+  isLoadingHotspots,
+  selectedHotspotPixelId,
+  tierBreakdowns,
+  reportRegion,
+  onChangeReportRegion,
+  onFocusRegionOnMap,
+  onLoadHotspots,
+  onSelectPixelOnMap,
+  onOpenMethodology,
   activeShape,
+  shapeAnalysis = null,
   ndviResult,
   isNdviAnalyzing,
   riskRecords,
@@ -65,9 +120,77 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
   onRunRiskForShape,
   onDownloadGeoTiff,
 }) => {
+  const t = translations[lang];
   const miniMapElRef = useRef<HTMLDivElement | null>(null);
   const miniMapRef = useRef<L.Map | null>(null);
+  const regionMapElRef = useRef<HTMLDivElement | null>(null);
+  const regionMapRef = useRef<L.Map | null>(null);
+  const regionDetailRef = useRef<HTMLElement | null>(null);
   const [copiedGeoJson, setCopiedGeoJson] = useState(false);
+
+  const selectedSummary = useMemo(
+    () => regionSummaries.find((s) => s.region === reportRegion) ?? null,
+    [regionSummaries, reportRegion]
+  );
+
+  const regionCells = useMemo(
+    () => gridCells1Km.filter((c) => c.region === reportRegion),
+    [gridCells1Km, reportRegion]
+  );
+
+  const topRegionCells = useMemo(
+    () =>
+      [...regionCells]
+        .sort((a, b) => b.mean_risk - a.mean_risk || b.max_risk - a.max_risk)
+        .slice(0, 20),
+    [regionCells]
+  );
+
+  const regionBreakdown = tierBreakdowns[reportRegion];
+  const regionMeta = REGION_META[reportRegion];
+  const regionLabel = lang === 'uz' ? regionMeta.labelUz : regionMeta.label;
+  const regionEco = lang === 'uz' ? regionMeta.ecosystemUz : regionMeta.ecosystemEn;
+
+  // Regional mini-map showing 1 km grid cells
+  useEffect(() => {
+    if (!regionMapElRef.current) return;
+    if (regionMapRef.current) {
+      regionMapRef.current.remove();
+      regionMapRef.current = null;
+    }
+
+    const map = L.map(regionMapElRef.current, {
+      zoomControl: false,
+      attributionControl: false,
+    });
+    L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
+      maxZoom: 17,
+    }).addTo(map);
+
+    const territorialImg = buildTerritorialRiskImage(regionCells, 'cell_tier');
+    if (territorialImg) {
+      L.imageOverlay(territorialImg.dataUrl, territorialImg.bounds, {
+        opacity: 0.84,
+        interactive: false,
+        className: 'risk-area-overlay',
+      }).addTo(map);
+    }
+
+    const [minLon, minLat, maxLon, maxLat] = regionMeta.bbox;
+    map.fitBounds(
+      [
+        [minLat, minLon],
+        [maxLat, maxLon],
+      ],
+      { padding: [18, 18], maxZoom: 12 }
+    );
+    regionMapRef.current = map;
+
+    return () => {
+      map.remove();
+      regionMapRef.current = null;
+    };
+  }, [reportRegion, regionCells, regionMeta.bbox]);
 
   const shapeGeoJson = useMemo(() => {
     if (!activeShape) return '';
@@ -163,13 +286,34 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
       { maxZoom: 18 }
     ).addTo(map);
 
+    if (shapeAnalysis && shapeAnalysis.cells.length > 0) {
+      const roiRiskImg = buildTerritorialRiskImage(shapeAnalysis.cells, 'cell_tier', activeShape);
+      if (roiRiskImg) {
+        L.imageOverlay(roiRiskImg.dataUrl, roiRiskImg.bounds, {
+          opacity: 0.76,
+          interactive: false,
+          className: 'risk-area-overlay',
+        }).addTo(map);
+      }
+      if (shapeAnalysis.highRiskPixels.length > 0) {
+        const roiHotspotImg = buildTerritorialHotspotImage(shapeAnalysis.highRiskPixels, activeShape);
+        if (roiHotspotImg) {
+          L.imageOverlay(roiHotspotImg.dataUrl, roiHotspotImg.bounds, {
+            opacity: 0.88,
+            interactive: false,
+            className: 'risk-area-overlay',
+          }).addTo(map);
+        }
+      }
+    }
+
     const poly = L.polygon(
       activeShape.vertices.map((v) => [v.lat, v.lon] as [number, number]),
       {
         color: '#0284c7',
         weight: 2.5,
         fillColor: '#0284c7',
-        fillOpacity: 0.14,
+        fillOpacity: 0.06,
       }
     ).addTo(map);
 
@@ -180,7 +324,7 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
       map.remove();
       miniMapRef.current = null;
     };
-  }, [activeShape]);
+  }, [activeShape, shapeAnalysis]);
 
   const handleCopyGeoJson = async () => {
     if (!shapeGeoJson) return;
@@ -193,30 +337,9 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
     }
   };
 
-  if (!activeShape || !geoSummary) {
-    return (
-      <main className="flex-1 max-w-[1160px] w-full mx-auto px-4 sm:px-6 py-8">
-        <div className="bg-white border border-slate-200 rounded-md p-8 text-center space-y-4">
-          <h1 className="text-lg font-bold text-slate-900">No Drafted Area Selected</h1>
-          <p className="text-xs text-slate-600 max-w-md mx-auto leading-relaxed">
-            Draw a rectangle or polygon in either Deforestation Risk or Current NDVI mode, then open this page to inspect its full geographic and vegetation report.
-          </p>
-          <button
-            type="button"
-            onClick={onBackToMap}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded bg-slate-900 text-white hover:bg-slate-800"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Back to Map Workbench
-          </button>
-        </div>
-      </main>
-    );
-  }
-
   return (
-    <main className="flex-1 max-w-[1200px] w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
-      {/* Page Top Header */}
+    <main className="flex-1 max-w-[1240px] w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
+      {/* Page Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200">
         <div className="space-y-1">
           <button
@@ -225,327 +348,746 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
             className="inline-flex items-center gap-1 text-xs font-semibold text-sky-700 hover:text-sky-900"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            Back to Map Workbench
+            {t.backToMap}
           </button>
           <h1 className="text-xl font-bold text-slate-900 tracking-tight">
-            Drafted Area Report
+            {t.regionalReportsTitle}
           </h1>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 font-mono tabular-nums">
-            <span>{ndviResult?.meta.regionLabel || `${geoSummary.centroidLat.toFixed(4)}°N, ${geoSummary.centroidLon.toFixed(4)}°E`}</span>
-            <span aria-hidden="true">·</span>
-            <span>{geoSummary.areaHa.toFixed(2)} ha ({geoSummary.areaKm2.toFixed(3)} km²)</span>
-            <span aria-hidden="true">·</span>
-            <span className="capitalize">{activeShape.kind}</span>
-          </div>
+          <p className="text-xs text-slate-600">
+            Within-region rankings of 2025 non-loss pixels (NDVI drop ≥ 0.20 over 2025→2030).{' '}
+            <code>{VALIDATION_METRICS.excludedRegion}</code> excluded.
+          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={handleCopyGeoJson}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-50"
-          >
-            {copiedGeoJson ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-            {copiedGeoJson ? 'Copied GeoJSON' : 'Copy GeoJSON'}
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              triggerDownload('drafted_area.geojson', shapeGeoJson, 'application/geo+json;charset=utf-8')
-            }
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded bg-slate-900 text-white hover:bg-slate-800"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Boundary GeoJSON
-          </button>
+        {/* Region Tabs */}
+        <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-md text-xs">
+          {REGION_ORDER.map((rId) => {
+            const m = REGION_META[rId];
+            const active = reportRegion === rId;
+            return (
+              <button
+                key={rId}
+                type="button"
+                onClick={() => onChangeReportRegion(rId)}
+                className={`px-2.5 py-1.5 rounded font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  active
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {lang === 'uz' ? m.labelUz : m.label}
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      {/* Section 1: Spatial Geometry & Preview Map */}
-      <section className="grid grid-cols-1 lg:grid-cols-[1.2fr_1fr] gap-6 bg-white border border-slate-200 rounded-md p-5">
-        <div className="space-y-4">
-          <h2 className="text-sm font-bold text-slate-900">01. Geometry &amp; Spatial Metadata</h2>
-          <dl className="grid grid-cols-2 sm:grid-cols-3 gap-4 text-xs">
-            <div>
-              <dt className="text-slate-500">Area (Hectares)</dt>
-              <dd className="font-mono font-bold text-slate-900 text-sm tabular-nums mt-0.5">
-                {geoSummary.areaHa.toLocaleString(undefined, { maximumFractionDigits: 2 })} ha
-              </dd>
-            </div>
-            <div>
-              <dt className="text-slate-500">Area (km²)</dt>
-              <dd className="font-mono font-bold text-slate-900 text-sm tabular-nums mt-0.5">
-                {geoSummary.areaKm2.toFixed(3)} km²
-              </dd>
-            </div>
-            <div>
-              <dt className="text-slate-500">Perimeter</dt>
-              <dd className="font-mono font-bold text-slate-900 text-sm tabular-nums mt-0.5">
-                {geoSummary.perimeterKm.toFixed(2)} km
-              </dd>
-            </div>
-            <div>
-              <dt className="text-slate-500">Centroid</dt>
-              <dd className="font-mono text-slate-800 tabular-nums mt-0.5">
-                {geoSummary.centroidLon.toFixed(5)}°E, {geoSummary.centroidLat.toFixed(5)}°N
-              </dd>
-            </div>
-            <div>
-              <dt className="text-slate-500">Vertices</dt>
-              <dd className="font-mono text-slate-800 tabular-nums mt-0.5">
-                {geoSummary.verticesCount} points ({activeShape.kind})
-              </dd>
-            </div>
-            <div>
-              <dt className="text-slate-500">Bounding Box</dt>
-              <dd className="font-mono text-slate-800 tabular-nums text-[11px] mt-0.5">
-                [{geoSummary.minLon.toFixed(4)}, {geoSummary.minLat.toFixed(4)}, {geoSummary.maxLon.toFixed(4)}, {geoSummary.maxLat.toFixed(4)}]
-              </dd>
-            </div>
-          </dl>
+      {/* 6 Regional Overview Cards, Summary Charts, and Comparison Matrix */}
+      <RegionalDashboard
+        lang={lang}
+        summaries={regionSummaries}
+        tierBreakdowns={tierBreakdowns}
+        selectedRegion={reportRegion}
+        onSelectRegion={(r) => {
+          if (r === 'all') {
+            onBackToMap();
+          } else {
+            onFocusRegionOnMap(r);
+          }
+        }}
+        onOpenReport={(r) => {
+          onChangeReportRegion(r);
+          regionDetailRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }}
+        onOpenMethodology={onOpenMethodology}
+      />
 
-          <details className="pt-2 border-t border-slate-200 text-xs">
-            <summary className="cursor-pointer font-semibold text-slate-700 hover:text-slate-900">
-              Inspect Polygon GeoJSON
-            </summary>
-            <pre className="mt-2 p-3 rounded bg-slate-950 text-slate-100 font-mono text-[11px] overflow-x-auto max-h-48">
-              <code>{shapeGeoJson}</code>
-            </pre>
-          </details>
-        </div>
-
-        <div className="h-[240px] rounded border border-slate-200 overflow-hidden bg-slate-100">
-          <div ref={miniMapElRef} className="w-full h-full" />
-        </div>
-      </section>
-
-      {/* Section 2: Current Vegetation Condition (Option B) */}
-      <section className="bg-white border border-slate-200 rounded-md p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
-          <div>
-            <h2 className="text-sm font-bold text-slate-900">
-              02. Current Vegetation Condition (Live Sentinel-2 NDVI)
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              {ndviResult?.status === 'ok'
-                ? `Window: ${ndviResult.meta.startDate} to ${ndviResult.meta.endDate} · Cloud < ${ndviResult.meta.maxCloud}% · Scale: ${ndviResult.meta.scaleM} m`
-                : 'Live Sentinel-2 vegetation condition and scene time series for this drafted area.'}
-            </p>
+      {/* Selected Regional Report Card */}
+      <section ref={regionDetailRef} className="bg-white border border-slate-200 rounded-md p-5 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-slate-200">
+          <div className="space-y-1">
+            <h2 className="text-base font-bold text-slate-900">{regionLabel}</h2>
+            <div className="text-xs text-slate-600">
+              {regionEco}
+              {regionMeta.isHeldOutValidation && (
+                <span className="text-emerald-800 font-semibold">
+                  {' '}
+                  · Held-out validation region (PR-AUC {VALIDATION_METRICS.prAuc} vs{' '}
+                  {VALIDATION_METRICS.prBaseline} baseline · ROC-AUC {VALIDATION_METRICS.rocAuc})
+                </span>
+              )}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {ndviResult?.status === 'ok' && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => onDownloadGeoTiff('ndvi')}
-                  disabled={downloadingFormat !== null}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 disabled:opacity-50"
-                >
-                  <Download className="w-3.5 h-3.5 text-sky-700" />
-                  NDVI GeoTIFF
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onDownloadGeoTiff('s2')}
-                  disabled={downloadingFormat !== null}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 disabled:opacity-50"
-                >
-                  <Download className="w-3.5 h-3.5 text-sky-700" />
-                  Sentinel-2 (6-band)
-                </button>
-              </>
-            )}
-
             <button
               type="button"
-              onClick={onRunNdviForShape}
-              disabled={isNdviAnalyzing}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded bg-emerald-700 text-white hover:bg-emerald-800 disabled:opacity-50"
+              onClick={() => onFocusRegionOnMap(reportRegion)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 whitespace-nowrap"
             >
-              {isNdviAnalyzing ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Play className="w-3.5 h-3.5" />
-              )}
-              {ndviResult?.status === 'ok' ? 'Refresh Live NDVI' : 'Analyze Current NDVI'}
+              <Crosshair className="w-3.5 h-3.5" />
+              {t.focusRegion}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                triggerDownload(
+                  `risk_grid_1km_${reportRegion}.csv`,
+                  serializeGrid1KmToCsv(regionCells),
+                  'text/csv;charset=utf-8'
+                )
+              }
+              disabled={regionCells.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {t.gridCsv}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                triggerDownload(
+                  `risk_grid_1km_${reportRegion}.geojson`,
+                  serializeGrid1KmToGeoJson(regionCells),
+                  'application/geo+json;charset=utf-8'
+                )
+              }
+              disabled={regionCells.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {t.gridGeoJson}
             </button>
           </div>
         </div>
 
-        {ndviResult && ndviResult.status === 'ok' ? (
-          <div className="space-y-5">
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 text-xs font-mono tabular-nums">
-              <div className="p-3 rounded bg-slate-50 border border-slate-200">
-                <div className="text-slate-500 font-sans">Mean NDVI</div>
-                <div className="text-base font-bold text-slate-900 mt-0.5">{ndviResult.stats.mean.toFixed(3)}</div>
-              </div>
-              <div className="p-3 rounded bg-slate-50 border border-slate-200">
-                <div className="text-slate-500 font-sans">Min NDVI</div>
-                <div className="text-base font-bold text-slate-900 mt-0.5">{ndviResult.stats.min.toFixed(3)}</div>
-              </div>
-              <div className="p-3 rounded bg-slate-50 border border-slate-200">
-                <div className="text-slate-500 font-sans">Max NDVI</div>
-                <div className="text-base font-bold text-slate-900 mt-0.5">{ndviResult.stats.max.toFixed(3)}</div>
-              </div>
-              <div className="p-3 rounded bg-slate-50 border border-slate-200">
-                <div className="text-slate-500 font-sans">Std Dev</div>
-                <div className="text-base font-bold text-slate-900 mt-0.5">{ndviResult.stats.std.toFixed(3)}</div>
-              </div>
-              <div className="p-3 rounded bg-slate-50 border border-slate-200">
-                <div className="text-slate-500 font-sans">Median NDVI</div>
-                <div className="text-base font-bold text-slate-900 mt-0.5">{ndviResult.stats.median.toFixed(3)}</div>
-              </div>
-            </div>
+        <div className="grid grid-cols-1 lg:grid-cols-[1.35fr_1fr] gap-6 items-stretch">
+          <div className="space-y-4">
+            {selectedSummary && (
+              <dl className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+                <div className="p-3 rounded bg-slate-50 border border-slate-200">
+                  <dt className="text-slate-500">{t.pixelsNonLoss}</dt>
+                  <dd className="font-mono font-bold text-slate-900 text-base tabular-nums mt-0.5">
+                    {selectedSummary.pixels.toLocaleString()}
+                  </dd>
+                </div>
+                <div className="p-3 rounded bg-slate-50 border border-slate-200">
+                  <dt className="text-slate-500">{t.total1kmCells}</dt>
+                  <dd className="font-mono font-bold text-slate-900 text-base tabular-nums mt-0.5">
+                    {regionBreakdown?.totalCells.toLocaleString() ?? regionCells.length}
+                  </dd>
+                </div>
+                <div className="p-3 rounded bg-slate-50 border border-slate-200">
+                  <dt className="text-slate-500">{t.highTierPixels}</dt>
+                  <dd className="font-mono font-bold text-red-700 text-base tabular-nums mt-0.5">
+                    {selectedSummary.high_tier_pixels.toLocaleString()}
+                  </dd>
+                </div>
+                <div className="p-3 rounded bg-slate-50 border border-slate-200">
+                  <dt className="text-slate-500">{t.meanRiskRanking}</dt>
+                  <dd className="font-mono font-bold text-slate-900 text-base tabular-nums mt-0.5">
+                    {selectedSummary.mean_risk.toFixed(4)}
+                  </dd>
+                </div>
+                <div className="p-3 rounded bg-slate-50 border border-slate-200">
+                  <dt className="text-slate-500">{t.medianRiskRanking}</dt>
+                  <dd className="font-mono font-bold text-slate-900 text-base tabular-nums mt-0.5">
+                    {selectedSummary.median_risk.toFixed(4)}
+                  </dd>
+                </div>
+                <div className="p-3 rounded bg-slate-50 border border-slate-200">
+                  <dt className="text-slate-500">{t.meanNdvi2025Label}</dt>
+                  <dd className="font-mono font-bold text-emerald-800 text-base tabular-nums mt-0.5">
+                    {selectedSummary.mean_ndvi2025.toFixed(4)}
+                  </dd>
+                </div>
+              </dl>
+            )}
 
-            {ndviResult.change && (
-              <div className="p-3.5 rounded bg-slate-50 border border-slate-200 text-xs flex flex-wrap items-center gap-x-6 gap-y-1 font-mono tabular-nums">
-                <span className="font-sans font-semibold text-slate-900">
-                  Change vs {ndviResult.change.baselineYear}:
+            {selectedSummary && (
+              <div className="p-3 rounded border border-slate-200 bg-slate-50/70 text-xs flex flex-wrap items-center justify-between gap-2">
+                <span className="text-slate-700 font-medium">
+                  {t.indicativeBaselineLabel} (<code>indicative_loss_share</code>):
                 </span>
-                <span>
-                  Mean dNDVI: <strong>{ndviResult.change.meanDiff >= 0 ? '+' : ''}{ndviResult.change.meanDiff.toFixed(3)}</strong>
-                </span>
-                <span className="text-red-700">
-                  Decline (&le;-0.15): <strong>{ndviResult.change.declineHa.toFixed(2)} ha ({ndviResult.change.declinePct}%)</strong>
-                </span>
-                <span className="text-emerald-700">
-                  Gain (&ge;+0.15): <strong>{ndviResult.change.gainHa.toFixed(2)} ha</strong>
+                <span className="font-mono font-bold text-slate-900 tabular-nums">
+                  {(selectedSummary.indicative_loss_share * 100).toFixed(2)}%
                 </span>
               </div>
             )}
 
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <div>
-                <NdviClassBarChart classes={ndviResult.classes} height={200} />
-                <table className="w-full mt-3 text-xs border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-200 text-left text-slate-500">
-                      <th className="py-1.5 font-medium">Vegetation Class</th>
-                      <th className="py-1.5 font-medium font-mono">NDVI Range</th>
-                      <th className="py-1.5 font-medium text-right font-mono">Area (ha)</th>
-                      <th className="py-1.5 font-medium text-right font-mono">Share</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {ndviResult.classes.map((c) => (
-                      <tr key={c.id} className="border-b border-slate-100">
-                        <td className="py-1.5 flex items-center gap-2 text-slate-800 font-medium">
-                          <span className="w-2.5 h-2.5 rounded-xs shrink-0" style={{ backgroundColor: c.color }} />
-                          {c.label}
+            {/* 1 km Tier Breakdown Table */}
+            {regionBreakdown && regionBreakdown.totalCells > 0 && (
+              <table className="w-full text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 text-left text-slate-500">
+                    <th className="py-1.5 font-medium">1 km Cell Tier</th>
+                    <th className="py-1.5 font-medium text-right font-mono">Cells</th>
+                    <th className="py-1.5 font-medium text-right font-mono">Share</th>
+                    <th className="py-1.5 font-medium pl-4">Field Check Priority</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {(['High', 'Elevated', 'Medium', 'Low'] as const).map((tier) => {
+                    const count = regionBreakdown[tier];
+                    const share = (count / regionBreakdown.totalCells) * 100;
+                    const note =
+                      tier === 'High'
+                        ? 'Priority 1 — concentrated top-10% pixel share'
+                        : tier === 'Elevated'
+                          ? 'Priority 2 — elevated within-region score'
+                          : tier === 'Medium'
+                            ? 'Routine monitoring'
+                            : 'Lower relative risk within region';
+                    return (
+                      <tr key={tier}>
+                        <td className="py-1.5 font-semibold flex items-center gap-2 text-slate-900">
+                          <span
+                            className="w-2.5 h-2.5 rounded-xs shrink-0"
+                            style={{ backgroundColor: TIER_COLORS[tier] }}
+                          />
+                          {tier}
                         </td>
-                        <td className="py-1.5 font-mono text-slate-600">{c.range}</td>
-                        <td className="py-1.5 text-right font-mono tabular-nums text-slate-900 font-semibold">
-                          {c.areaHa.toFixed(2)} ha
-                        </td>
-                        <td className="py-1.5 text-right font-mono tabular-nums text-slate-600">
-                          {c.pct.toFixed(1)}%
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              <div>
-                <NdviTimeSeriesChart points={ndviResult.timeSeries} height={200} />
-                <table className="w-full mt-3 text-xs border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-200 text-left text-slate-500">
-                      <th className="py-1.5 font-medium">Scene Date</th>
-                      <th className="py-1.5 font-medium text-right font-mono">Cloud %</th>
-                      <th className="py-1.5 font-medium text-right font-mono">Mean NDVI</th>
-                      <th className="py-1.5 font-medium text-right font-mono">Valid Pixels</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {ndviResult.timeSeries.map((pt) => (
-                      <tr key={pt.sceneId + pt.date} className="border-b border-slate-100">
-                        <td className="py-1.5 font-mono text-slate-800">{pt.date}</td>
-                        <td className="py-1.5 text-right font-mono tabular-nums text-slate-600">{pt.cloudCover}%</td>
-                        <td className="py-1.5 text-right font-mono tabular-nums font-semibold text-emerald-800">
-                          {pt.meanNdvi.toFixed(3)}
+                        <td className="py-1.5 text-right font-mono tabular-nums font-semibold text-slate-900">
+                          {count.toLocaleString()}
                         </td>
                         <td className="py-1.5 text-right font-mono tabular-nums text-slate-600">
-                          {pt.validPixels.toLocaleString()}
+                          {share.toFixed(1)}%
                         </td>
+                        <td className="py-1.5 pl-4 text-slate-600">{note}</td>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        ) : (
-          <div className="text-xs text-slate-600 py-2">
-            Live NDVI analysis has not been run for this drafted area yet. Click <strong>Analyze Current NDVI</strong> above to fetch Sentinel-2 scenes, class breakdown, time-series trends, and GeoTIFF exports.
-          </div>
-        )}
-      </section>
-
-      {/* Section 3: Deforestation Risk Summary (Option A) */}
-      <section className="bg-white border border-slate-200 rounded-md p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
-          <div>
-            <h2 className="text-sm font-bold text-slate-900">
-              03. Deforestation Risk Prediction (ML Model)
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Relative risk ranking from 2020 Sentinel-2 baseline vegetation, NDWI, and SRTM terrain slope.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onRunRiskForShape}
-            disabled={isRiskPredicting}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded border border-slate-300 bg-white text-slate-900 hover:bg-slate-50 disabled:opacity-50"
-          >
-            {isRiskPredicting ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Play className="w-3.5 h-3.5" />
+                    );
+                  })}
+                </tbody>
+              </table>
             )}
-            {riskStats ? 'Refresh Risk Prediction' : 'Predict Deforestation Risk'}
-          </button>
+          </div>
+
+          <div className="min-h-[260px] rounded border border-slate-200 overflow-hidden bg-slate-100">
+            <div ref={regionMapElRef} className="w-full h-full min-h-[260px]" />
+          </div>
         </div>
 
-        {riskStats ? (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs font-mono tabular-nums">
-            <div className="p-3 rounded bg-slate-50 border border-slate-200">
-              <div className="text-slate-500 font-sans">Scored Grid Cells</div>
-              <div className="text-base font-bold text-slate-900 mt-0.5">
-                {riskStats.cells.total} ({riskStats.cells.high} High)
-              </div>
+        {/* Top 20 1 km Cells in Region */}
+        {topRegionCells.length > 0 && (
+          <div className="pt-2 border-t border-slate-200 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <h3 className="font-bold text-slate-900">
+                Top 20 Highest-Ranked ~1 km Cells in {regionLabel}
+              </h3>
+              <span className="text-slate-500">
+                Ranked by mean_risk within {regionLabel} (NOT a probability)
+              </span>
             </div>
-            <div className="p-3 rounded bg-slate-50 border border-slate-200">
-              <div className="text-slate-500 font-sans">Mean Risk Score</div>
-              <div className="text-base font-bold text-slate-900 mt-0.5">
-                {riskStats.meanScore.toFixed(1)} / 100
-              </div>
+            <div className="overflow-x-auto max-h-[280px]">
+              <table className="w-full text-xs text-left border-collapse">
+                <thead className="sticky top-0 bg-white border-b border-slate-200 font-mono text-[11px] text-slate-600">
+                  <tr>
+                    <th className="py-1.5 px-2.5 text-right">cell_lon</th>
+                    <th className="py-1.5 px-2.5 text-right">cell_lat</th>
+                    <th className="py-1.5 px-2.5 text-right">pixels</th>
+                    <th className="py-1.5 px-2.5 text-right">mean_risk</th>
+                    <th className="py-1.5 px-2.5 text-right">max_risk</th>
+                    <th className="py-1.5 px-2.5 text-right">high_share</th>
+                    <th className="py-1.5 px-2.5 text-left">cell_tier</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
+                  {topRegionCells.map((c) => (
+                    <tr key={c.id} className="hover:bg-slate-50">
+                      <td className="py-1.5 px-2.5 text-right text-slate-800">
+                        {c.cell_lon.toFixed(3)}
+                      </td>
+                      <td className="py-1.5 px-2.5 text-right text-slate-800">
+                        {c.cell_lat.toFixed(3)}
+                      </td>
+                      <td className="py-1.5 px-2.5 text-right text-slate-700">
+                        {c.pixels.toLocaleString()}
+                      </td>
+                      <td className="py-1.5 px-2.5 text-right font-bold text-slate-900">
+                        {c.mean_risk.toFixed(3)}
+                      </td>
+                      <td className="py-1.5 px-2.5 text-right text-slate-800">
+                        {c.max_risk.toFixed(3)}
+                      </td>
+                      <td className="py-1.5 px-2.5 text-right text-slate-700">
+                        {(c.high_share * 100).toFixed(1)}%
+                      </td>
+                      <td
+                        className="py-1.5 px-2.5 text-left font-sans font-semibold"
+                        style={{ color: TIER_COLORS[c.cell_tier] }}
+                      >
+                        {c.cell_tier}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-            <div className="p-3 rounded bg-slate-50 border border-slate-200">
-              <div className="text-slate-500 font-sans">Mean 2020 NDVI</div>
-              <div className="text-base font-bold text-slate-900 mt-0.5">
-                {riskStats.meanNdvi20.toFixed(3)}
-              </div>
-            </div>
-            <div className="p-3 rounded bg-slate-50 border border-slate-200">
-              <div className="text-slate-500 font-sans">Mean Slope (Qiyalik)</div>
-              <div className="text-base font-bold text-slate-900 mt-0.5">
-                {riskStats.meanSlope.toFixed(1)}°
-              </div>
-            </div>
-          </div>
-        ) : riskSummary?.status === 'empty' ? (
-          <div className="text-xs text-slate-600">
-            No vegetated land in this area for ML risk scoring (water or bare ground).
-          </div>
-        ) : (
-          <div className="text-xs text-slate-600">
-            Deforestation risk prediction has not been run for this drafted area yet. Click <strong>Predict Deforestation Risk</strong> above to score 30 m grid cells.
           </div>
         )}
+
+        <div className="p-3 rounded bg-slate-50 border border-slate-200 text-[11px] text-slate-600 leading-relaxed">
+          <strong>Methodology & Caveats:</strong> &ldquo;Loss&rdquo; means an NDVI drop of ≥ 0.20 (covering drought, grazing, fire, crop change, and felling). Model validated on held-out <code>baysun</code> (PR-AUC 0.451 vs 0.067 baseline, ROC-AUC 0.882; dev unseen PR-AUC ~0.27). 2025→2030 scores are unverified until 2030 imagery exists; <code>kyzylkum_saxaul</code> is excluded due to too few pixels.
+        </div>
       </section>
+
+      {/* Custom Drafted Area Report (if user drew a polygon/box on the map) */}
+      {activeShape && geoSummary ? (
+        <div className="space-y-6 pt-2">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900 tracking-tight">
+                {t.draftedAreaReport}
+              </h2>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 font-mono tabular-nums mt-0.5">
+                <span>
+                  {ndviResult?.meta.regionLabel ||
+                    `${geoSummary.centroidLat.toFixed(4)}°N, ${geoSummary.centroidLon.toFixed(4)}°E`}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {geoSummary.areaHa.toFixed(2)} ha ({geoSummary.areaKm2.toFixed(3)} km²)
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="capitalize">{activeShape.kind}</span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleCopyGeoJson}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-50"
+              >
+                {copiedGeoJson ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                {copiedGeoJson ? t.copiedGeoJson : t.copyGeoJson}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  triggerDownload(
+                    'drafted_area.geojson',
+                    shapeGeoJson,
+                    'application/geo+json;charset=utf-8'
+                  )
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded bg-slate-900 text-white hover:bg-slate-800"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {t.boundaryGeoJson}
+              </button>
+            </div>
+          </div>
+
+          {/* Section 1: Spatial Geometry & Preview Map */}
+          <section className="grid grid-cols-1 lg:grid-cols-[1.2fr_1fr] gap-6 bg-white border border-slate-200 rounded-md p-5">
+            <div className="space-y-4">
+              <h3 className="text-sm font-bold text-slate-900">{t.sectionGeometry}</h3>
+              <dl className="grid grid-cols-2 sm:grid-cols-3 gap-4 text-xs">
+                <div>
+                  <dt className="text-slate-500">{t.areaHectares}</dt>
+                  <dd className="font-mono font-bold text-slate-900 text-sm tabular-nums mt-0.5">
+                    {geoSummary.areaHa.toLocaleString(undefined, { maximumFractionDigits: 2 })} ha
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500">{t.areaKm2}</dt>
+                  <dd className="font-mono font-bold text-slate-900 text-sm tabular-nums mt-0.5">
+                    {geoSummary.areaKm2.toFixed(3)} km²
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500">{t.perimeter}</dt>
+                  <dd className="font-mono font-bold text-slate-900 text-sm tabular-nums mt-0.5">
+                    {geoSummary.perimeterKm.toFixed(2)} km
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500">{t.centroid}</dt>
+                  <dd className="font-mono text-slate-800 tabular-nums mt-0.5">
+                    {geoSummary.centroidLon.toFixed(5)}°E, {geoSummary.centroidLat.toFixed(5)}°N
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500">{t.vertices}</dt>
+                  <dd className="font-mono text-slate-800 tabular-nums mt-0.5">
+                    {geoSummary.verticesCount} {t.pointsLabel} ({activeShape.kind})
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500">{t.boundingBox}</dt>
+                  <dd className="font-mono text-slate-800 tabular-nums text-[11px] mt-0.5">
+                    [{geoSummary.minLon.toFixed(4)}, {geoSummary.minLat.toFixed(4)},{' '}
+                    {geoSummary.maxLon.toFixed(4)}, {geoSummary.maxLat.toFixed(4)}]
+                  </dd>
+                </div>
+              </dl>
+
+              <details className="pt-2 border-t border-slate-200 text-xs">
+                <summary className="cursor-pointer font-semibold text-slate-700 hover:text-slate-900">
+                  {t.inspectGeoJson}
+                </summary>
+                <pre className="mt-2 p-3 rounded bg-slate-950 text-slate-100 font-mono text-[11px] overflow-x-auto max-h-48">
+                  <code>{shapeGeoJson}</code>
+                </pre>
+              </details>
+            </div>
+
+            <div className="h-[240px] rounded border border-slate-200 overflow-hidden bg-slate-100">
+              <div ref={miniMapElRef} className="w-full h-full" />
+            </div>
+          </section>
+
+          {/* Section 2: Current Vegetation Condition */}
+          <section className="bg-white border border-slate-200 rounded-md p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">{t.sectionVegetation}</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {ndviResult?.status === 'ok'
+                    ? `${ndviResult.meta.startDate} → ${ndviResult.meta.endDate} · < ${ndviResult.meta.maxCloud}% · ${t.scaleLabel}: ${ndviResult.meta.scaleM} m`
+                    : t.vegetationSubtitleFallback}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {ndviResult?.status === 'ok' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onDownloadGeoTiff('ndvi')}
+                      disabled={downloadingFormat !== null}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      <Download className="w-3.5 h-3.5 text-sky-700" />
+                      NDVI GeoTIFF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDownloadGeoTiff('s2')}
+                      disabled={downloadingFormat !== null}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      <Download className="w-3.5 h-3.5 text-sky-700" />
+                      Sentinel-2 (6-band)
+                    </button>
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={onRunNdviForShape}
+                  disabled={isNdviAnalyzing}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded bg-emerald-700 text-white hover:bg-emerald-800 disabled:opacity-50"
+                >
+                  {isNdviAnalyzing ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Play className="w-3.5 h-3.5" />
+                  )}
+                  {ndviResult?.status === 'ok' ? t.refreshLiveNdvi : t.analyzeCurrentNdvi}
+                </button>
+              </div>
+            </div>
+
+            {ndviResult && ndviResult.status === 'ok' ? (
+              <div className="space-y-5">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 text-xs font-mono tabular-nums">
+                  <div className="p-3 rounded bg-slate-50 border border-slate-200">
+                    <div className="text-slate-500 font-sans">{t.meanNdvi}</div>
+                    <div className="text-base font-bold text-slate-900 mt-0.5">
+                      {ndviResult.stats.mean.toFixed(3)}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded bg-slate-50 border border-slate-200">
+                    <div className="text-slate-500 font-sans">{t.minNdvi}</div>
+                    <div className="text-base font-bold text-slate-900 mt-0.5">
+                      {ndviResult.stats.min.toFixed(3)}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded bg-slate-50 border border-slate-200">
+                    <div className="text-slate-500 font-sans">{t.maxNdvi}</div>
+                    <div className="text-base font-bold text-slate-900 mt-0.5">
+                      {ndviResult.stats.max.toFixed(3)}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded bg-slate-50 border border-slate-200">
+                    <div className="text-slate-500 font-sans">{t.stdDev}</div>
+                    <div className="text-base font-bold text-slate-900 mt-0.5">
+                      {ndviResult.stats.std.toFixed(3)}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded bg-slate-50 border border-slate-200">
+                    <div className="text-slate-500 font-sans">{t.medianNdvi}</div>
+                    <div className="text-base font-bold text-slate-900 mt-0.5">
+                      {ndviResult.stats.median.toFixed(3)}
+                    </div>
+                  </div>
+                </div>
+
+                {ndviResult.change && (
+                  <div className="p-3.5 rounded bg-slate-50 border border-slate-200 text-xs flex flex-wrap items-center gap-x-6 gap-y-1 font-mono tabular-nums">
+                    <span className="font-sans font-semibold text-slate-900">
+                      {t.changeVs} {ndviResult.change.baselineYear}:
+                    </span>
+                    <span>
+                      {t.mean} dNDVI:{' '}
+                      <strong>
+                        {ndviResult.change.meanDiff >= 0 ? '+' : ''}
+                        {ndviResult.change.meanDiff.toFixed(3)}
+                      </strong>
+                    </span>
+                    <span className="text-red-700">
+                      {t.decline} (&le;-0.15):{' '}
+                      <strong>
+                        {ndviResult.change.declineHa.toFixed(2)} ha ({ndviResult.change.declinePct}%)
+                      </strong>
+                    </span>
+                    <span className="text-emerald-700">
+                      {t.gainLabel} (&ge;+0.15):{' '}
+                      <strong>{ndviResult.change.gainHa.toFixed(2)} ha</strong>
+                    </span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  <div>
+                    <NdviClassBarChart classes={ndviResult.classes} height={200} lang={lang} />
+                    <table className="w-full mt-3 text-xs border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-200 text-left text-slate-500">
+                          <th className="py-1.5 font-medium">{t.vegClassCol}</th>
+                          <th className="py-1.5 font-medium font-mono">{t.ndviRangeCol}</th>
+                          <th className="py-1.5 font-medium text-right font-mono">{t.areaHaCol}</th>
+                          <th className="py-1.5 font-medium text-right font-mono">{t.shareCol}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {ndviResult.classes.map((c) => (
+                          <tr key={c.id} className="border-b border-slate-100">
+                            <td className="py-1.5 flex items-center gap-2 text-slate-800 font-medium">
+                              <span
+                                className="w-2.5 h-2.5 rounded-xs shrink-0"
+                                style={{ backgroundColor: c.color }}
+                              />
+                              {c.label}
+                            </td>
+                            <td className="py-1.5 font-mono text-slate-600">{c.range}</td>
+                            <td className="py-1.5 text-right font-mono tabular-nums text-slate-900 font-semibold">
+                              {c.areaHa.toFixed(2)} ha
+                            </td>
+                            <td className="py-1.5 text-right font-mono tabular-nums text-slate-600">
+                              {c.pct.toFixed(1)}%
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div>
+                    <NdviTimeSeriesChart points={ndviResult.timeSeries} height={200} lang={lang} />
+                    <table className="w-full mt-3 text-xs border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-200 text-left text-slate-500">
+                          <th className="py-1.5 font-medium">{t.sceneDateCol}</th>
+                          <th className="py-1.5 font-medium text-right font-mono">{t.cloudPctCol}</th>
+                          <th className="py-1.5 font-medium text-right font-mono">{t.meanNdviCol}</th>
+                          <th className="py-1.5 font-medium text-right font-mono">{t.validPixelsCol}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {ndviResult.timeSeries.map((pt) => (
+                          <tr key={pt.sceneId + pt.date} className="border-b border-slate-100">
+                            <td className="py-1.5 font-mono text-slate-800">{pt.date}</td>
+                            <td className="py-1.5 text-right font-mono tabular-nums text-slate-600">
+                              {pt.cloudCover}%
+                            </td>
+                            <td className="py-1.5 text-right font-mono tabular-nums font-semibold text-emerald-800">
+                              {pt.meanNdvi.toFixed(3)}
+                            </td>
+                            <td className="py-1.5 text-right font-mono tabular-nums text-slate-600">
+                              {pt.validPixels.toLocaleString()}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="text-xs text-slate-600 py-2">{t.noNdviRunYet}</div>
+            )}
+          </section>
+
+          {/* Section 3: 2025->2030 ML Risk Analysis for Drawn Selection */}
+          <section className="bg-white border border-slate-200 rounded-md p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  03. {t.drawnAnalysisTitle}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Within-region 2025→2030 vegetation loss risk rankings inside this drawn polygon (NDVI drop ≥ 0.20; NOT a probability).
+                </p>
+              </div>
+              {(!shapeAnalysis || shapeAnalysis.cellCount === 0) && (
+                <button
+                  type="button"
+                  onClick={onRunRiskForShape}
+                  disabled={isRiskPredicting}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded border border-slate-300 bg-white text-slate-900 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  {isRiskPredicting ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Play className="w-3.5 h-3.5" />
+                  )}
+                  {riskStats ? t.refreshRisk : t.predictRisk}
+                </button>
+              )}
+            </div>
+
+            {shapeAnalysis && shapeAnalysis.cellCount > 0 ? (
+              <div className="space-y-4">
+                {shapeAnalysis.regions.length > 1 && (
+                  <div className="p-2.5 rounded bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                    {t.multiRegionWarning}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs font-mono tabular-nums">
+                  <div className="p-3 rounded bg-slate-50 border border-slate-200">
+                    <div className="text-slate-500 font-sans">1 km Cells / 2025 Pixels</div>
+                    <div className="text-base font-bold text-slate-900 mt-0.5">
+                      {shapeAnalysis.cellCount.toLocaleString()} ({shapeAnalysis.totalPixels.toLocaleString()} px)
+                    </div>
+                  </div>
+                  <div className="p-3 rounded bg-slate-50 border border-slate-200">
+                    <div className="text-slate-500 font-sans">Mean Risk Ranking</div>
+                    <div className="text-base font-bold text-slate-900 mt-0.5">
+                      {shapeAnalysis.meanRisk.toFixed(3)}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded bg-slate-50 border border-slate-200">
+                    <div className="text-slate-500 font-sans">Max Risk Ranking</div>
+                    <div className="text-base font-bold text-slate-900 mt-0.5">
+                      {shapeAnalysis.maxRisk.toFixed(3)}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded bg-slate-50 border border-slate-200">
+                    <div className="text-slate-500 font-sans">High-Tier Hotspots (Top 10%)</div>
+                    <div className="text-base font-bold text-red-700 mt-0.5">
+                      {shapeAnalysis.highPixelCount.toLocaleString()} px ({shapeAnalysis.highSharePct.toFixed(1)}%)
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
+                  {(['High', 'Elevated', 'Medium', 'Low'] as const).map((tier) => (
+                    <div
+                      key={tier}
+                      className="px-3 py-2 rounded border border-slate-200 bg-white flex items-center justify-between"
+                    >
+                      <span className="font-sans font-semibold flex items-center gap-2 text-slate-800">
+                        <span
+                          className="w-2.5 h-2.5 rounded-xs shrink-0"
+                          style={{ backgroundColor: TIER_COLORS[tier] }}
+                        />
+                        {tier}
+                      </span>
+                      <span className="font-bold text-slate-900">
+                        {shapeAnalysis.tierCounts[tier].toLocaleString()} cells
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="text-xs text-slate-600 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono tabular-nums">
+                  <span>
+                    Regions:{' '}
+                    <strong className="font-sans text-slate-900">
+                      {shapeAnalysis.regions
+                        .map((r) => (lang === 'uz' ? REGION_META[r].labelUz : REGION_META[r].label))
+                        .join(', ')}
+                    </strong>
+                  </span>
+                  {shapeAnalysis.meanHighRiskScore !== null && (
+                    <span>
+                      Hotspot mean risk_score: <strong>{shapeAnalysis.meanHighRiskScore.toFixed(3)}</strong>
+                    </span>
+                  )}
+                  {shapeAnalysis.meanHighRiskNdvi2025 !== null && (
+                    <span>
+                      Hotspot mean ndvi2025: <strong>{shapeAnalysis.meanHighRiskNdvi2025.toFixed(3)}</strong>
+                    </span>
+                  )}
+                </div>
+              </div>
+            ) : riskStats ? (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs font-mono tabular-nums">
+                <div className="p-3 rounded bg-slate-50 border border-slate-200">
+                  <div className="text-slate-500 font-sans">{t.scoredGridCells}</div>
+                  <div className="text-base font-bold text-slate-900 mt-0.5">
+                    {riskStats.cells.total} ({riskStats.cells.high} {t.highFilter})
+                  </div>
+                </div>
+                <div className="p-3 rounded bg-slate-50 border border-slate-200">
+                  <div className="text-slate-500 font-sans">{t.meanRiskScore}</div>
+                  <div className="text-base font-bold text-slate-900 mt-0.5">
+                    {riskStats.meanScore.toFixed(1)} / 100
+                  </div>
+                </div>
+                <div className="p-3 rounded bg-slate-50 border border-slate-200">
+                  <div className="text-slate-500 font-sans">{t.mean2020Ndvi}</div>
+                  <div className="text-base font-bold text-slate-900 mt-0.5">
+                    {riskStats.meanNdvi20.toFixed(3)}
+                  </div>
+                </div>
+                <div className="p-3 rounded bg-slate-50 border border-slate-200">
+                  <div className="text-slate-500 font-sans">{t.meanSlope}</div>
+                  <div className="text-base font-bold text-slate-900 mt-0.5">
+                    {riskStats.meanSlope.toFixed(1)}°
+                  </div>
+                </div>
+              </div>
+            ) : riskSummary?.status === 'empty' ? (
+              <div className="text-xs text-slate-600">{t.noVegRiskEmpty}</div>
+            ) : (
+              <div className="text-xs text-slate-600">{t.outsideStudyRegions}</div>
+            )}
+          </section>
+        </div>
+      ) : (
+        <div className="bg-white border border-slate-200 rounded-md px-5 py-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <span className="text-slate-600">{t.noAreaDesc}</span>
+          <button
+            type="button"
+            onClick={onBackToMap}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold rounded bg-slate-900 text-white hover:bg-slate-800 whitespace-nowrap"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            {t.backToMap}
+          </button>
+        </div>
+      )}
+      {/* High-Tier Hotspot Pixels Table (moved here from Map screen) */}
+      <HighRiskPixelsTable
+        lang={lang}
+        pixels={highRiskPixels}
+        activeShape={activeShape}
+        shapePixels={shapeAnalysis?.highRiskPixels}
+        selectedRegion={reportRegion}
+        selectedPixelId={selectedHotspotPixelId}
+        isLoading={isLoadingHotspots}
+        onLoadHotspots={onLoadHotspots}
+        onSelectPixel={onSelectPixelOnMap}
+      />
     </main>
   );
 };

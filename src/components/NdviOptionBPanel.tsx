@@ -7,6 +7,7 @@ import {
   RefreshCw,
   Trash2,
 } from 'lucide-react';
+import { translations, type Language } from '../lib/i18n';
 import { computeGeodesicAreaHa, getBboxFromVertices } from '../lib/predictions';
 import type { DrawnShape } from '../types/deforestation';
 import {
@@ -17,6 +18,7 @@ import {
 import { NdviClassBarChart, NdviTimeSeriesChart } from './NdviCharts';
 
 interface NdviOptionBPanelProps {
+  lang?: Language;
   queryParams: NdviQueryParams;
   onChangeParams: (next: NdviQueryParams) => void;
   drawMode: 'none' | 'box' | 'polygon';
@@ -35,7 +37,10 @@ interface NdviOptionBPanelProps {
   onToggleDeclineLayer: (next: boolean) => void;
 }
 
+const BASELINE_YEARS = [2020, 2021, 2022, 2023, 2024];
+
 export const NdviOptionBPanel: React.FC<NdviOptionBPanelProps> = ({
+  lang = 'uz',
   queryParams,
   onChangeParams,
   drawMode,
@@ -53,6 +58,7 @@ export const NdviOptionBPanel: React.FC<NdviOptionBPanelProps> = ({
   showDeclineLayer,
   onToggleDeclineLayer,
 }) => {
+  const t = translations[lang];
   const [geoJsonText, setGeoJsonText] = useState<string>('');
   const [geoJsonError, setGeoJsonError] = useState<string | null>(null);
   const resultsRef = useRef<HTMLDivElement | null>(null);
@@ -73,7 +79,7 @@ export const NdviOptionBPanel: React.FC<NdviOptionBPanelProps> = ({
       );
       onApplyGeoJsonShape(shape);
     } catch (err: unknown) {
-      setGeoJsonError(err instanceof Error ? err.message : 'Invalid GeoJSON.');
+      setGeoJsonError(err instanceof Error ? err.message : t.invalidGeoJson);
     }
   };
 
@@ -82,12 +88,71 @@ export const NdviOptionBPanel: React.FC<NdviOptionBPanelProps> = ({
       aria-label="Current NDVI Controls and Results"
       className="w-full lg:w-[390px] xl:w-[410px] shrink-0 bg-white border border-slate-200 rounded-md flex flex-col overflow-hidden"
     >
-
+      {/* 1. Sentinel-2 Date Window & Baseline Controls */}
+      <div className="p-3.5 border-b border-slate-200 space-y-2.5 bg-slate-50/60">
+        <div className="text-xs font-bold text-slate-900">
+          {t.dateWindowTitle}
+        </div>
+        <div className="grid grid-cols-2 gap-2 text-xs">
+          <label className="space-y-1">
+            <span className="block text-[11px] font-medium text-slate-600">{t.startDate}</span>
+            <input
+              type="date"
+              value={queryParams.startDate}
+              onChange={(e) => onChangeParams({ ...queryParams, startDate: e.target.value })}
+              className="w-full px-2 py-1 text-xs font-mono border border-slate-300 rounded bg-white text-slate-900"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="block text-[11px] font-medium text-slate-600">{t.endDate}</span>
+            <input
+              type="date"
+              value={queryParams.endDate}
+              onChange={(e) => onChangeParams({ ...queryParams, endDate: e.target.value })}
+              className="w-full px-2 py-1 text-xs font-mono border border-slate-300 rounded bg-white text-slate-900"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="block text-[11px] font-medium text-slate-600">
+              {t.maxCloud} ({queryParams.maxCloud}%)
+            </span>
+            <input
+              type="range"
+              min={5}
+              max={80}
+              step={5}
+              value={queryParams.maxCloud}
+              onChange={(e) => onChangeParams({ ...queryParams, maxCloud: Number(e.target.value) })}
+              className="w-full accent-emerald-700 cursor-pointer mt-1.5"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="block text-[11px] font-medium text-slate-600">{t.baselineYear}</span>
+            <select
+              value={queryParams.baselineYear ?? ''}
+              onChange={(e) =>
+                onChangeParams({
+                  ...queryParams,
+                  baselineYear: e.target.value ? Number(e.target.value) : null,
+                })
+              }
+              className="w-full px-2 py-1 text-xs font-mono border border-slate-300 rounded bg-white text-slate-900"
+            >
+              <option value="">{t.noBaseline}</option>
+              {BASELINE_YEARS.map((yr) => (
+                <option key={yr} value={yr}>
+                  {yr}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </div>
 
       {/* 2. Draw or Paste GeoJSON */}
       <div className="p-3.5 border-b border-slate-200 space-y-2.5">
         <div className="text-xs font-bold text-slate-900">
-          Draw or Paste Area
+          {t.drawOrPasteArea}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <button
@@ -100,7 +165,7 @@ export const NdviOptionBPanel: React.FC<NdviOptionBPanelProps> = ({
             }`}
           >
             <BoxSelect className="w-3.5 h-3.5" />
-            Rectangle
+            {t.rectangle}
           </button>
           <button
             type="button"
@@ -112,7 +177,7 @@ export const NdviOptionBPanel: React.FC<NdviOptionBPanelProps> = ({
             }`}
           >
             <Pentagon className="w-3.5 h-3.5" />
-            Polygon
+            {t.polygon}
           </button>
           <button
             type="button"
@@ -121,20 +186,20 @@ export const NdviOptionBPanel: React.FC<NdviOptionBPanelProps> = ({
             className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            Clear
+            {t.clear}
           </button>
         </div>
 
         <div className="space-y-1.5 pt-1">
           <label className="block text-[11px] font-medium text-slate-600">
-            Or paste GeoJSON polygon
+            {t.pasteGeoJson}
           </label>
           <div className="flex items-center gap-1.5">
             <input
               type="text"
               value={geoJsonText}
               onChange={(e) => setGeoJsonText(e.target.value)}
-              placeholder="Paste GeoJSON Polygon or FeatureCollection..."
+              placeholder={t.pasteGeoJsonPlaceholder}
               className="flex-1 min-w-0 px-2 py-1 text-xs font-mono border border-slate-300 rounded bg-white text-slate-900"
             />
             <button
@@ -142,7 +207,7 @@ export const NdviOptionBPanel: React.FC<NdviOptionBPanelProps> = ({
               onClick={handleAnalyzeGeoJson}
               className="px-2.5 py-1 text-xs font-semibold rounded border border-slate-300 bg-slate-50 text-slate-900 hover:bg-slate-100 shrink-0"
             >
-              Load
+              {t.load}
             </button>
           </div>
           {geoJsonError && (
@@ -156,7 +221,7 @@ export const NdviOptionBPanel: React.FC<NdviOptionBPanelProps> = ({
         {isAnalyzing && (
           <div className="flex items-center gap-2 text-sky-800 bg-sky-50 border border-sky-200 rounded px-3 py-2">
             <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-            <span>Computing Sentinel-2 NDVI composite &amp; scene time series...</span>
+            <span>{t.computingNdvi}</span>
           </div>
         )}
 
@@ -168,14 +233,14 @@ export const NdviOptionBPanel: React.FC<NdviOptionBPanelProps> = ({
 
         {!activeShape && !isAnalyzing && !result && (
           <div className="text-slate-500 leading-relaxed py-4">
-            Draw a rectangle or polygon on the map (or paste GeoJSON) to inspect current Sentinel-2 NDVI, vegetation classes in hectares, time-series trends, and GeoTIFF exports.
+            {t.ndviEmptyPrompt}
           </div>
         )}
 
         {activeShape && !isAnalyzing && !result && (
           <div className="space-y-2.5 py-4">
             <div className="text-slate-800 font-medium text-xs">
-              Area selected ({activeShape.areaHa.toFixed(1)} ha). Click below to run Current NDVI analysis:
+              {t.areaSelectedPrompt} ({activeShape.areaHa.toFixed(1)} ha). {t.clickToRunNdvi}
             </div>
             <button
               type="button"
@@ -183,28 +248,39 @@ export const NdviOptionBPanel: React.FC<NdviOptionBPanelProps> = ({
               className="w-full py-2.5 px-3 bg-emerald-700 text-white font-semibold rounded hover:bg-emerald-800 text-xs flex items-center justify-center gap-1.5 shadow-xs"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              Run Current NDVI Analysis
+              {t.runNdviAnalyze}
             </button>
           </div>
         )}
 
         {result && result.status === 'empty' && (
           <div className="text-amber-900 bg-amber-50 border border-amber-200 rounded px-3 py-2">
-            {result.message || 'No cloud-free Sentinel-2 data available for this window.'}
+            {result.message || t.noCloudFreeData}
           </div>
         )}
 
         {result && result.status === 'ok' && (
           <>
             <div className="space-y-1">
-              <div className="text-slate-900 font-semibold">
-                {result.meta.regionLabel}
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-slate-900 font-semibold truncate">
+                  {result.meta.regionLabel}
+                </div>
+                <button
+                  type="button"
+                  onClick={onRunAnalyze}
+                  disabled={isAnalyzing}
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 shrink-0 disabled:opacity-50"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  {t.rerunNdviAnalyze}
+                </button>
               </div>
               <div className="text-[11px] font-mono text-slate-600 tabular-nums">
-                Area: {result.meta.areaHa.toLocaleString()} ha ({result.meta.areaKm2.toFixed(2)} km²) · Scale: {result.meta.scaleM} m
+                {t.areaLabel}: {result.meta.areaHa.toLocaleString()} ha ({result.meta.areaKm2.toFixed(2)} km²) · {t.scaleLabel}: {result.meta.scaleM} m
               </div>
               <div className="text-[12px] font-mono font-semibold text-slate-950 bg-slate-50 border border-slate-200 rounded px-2.5 py-1.5 tabular-nums">
-                Mean: {result.stats.mean.toFixed(3)} | Min: {result.stats.min.toFixed(3)} | Max: {result.stats.max.toFixed(3)} | Std: {result.stats.std.toFixed(3)}
+                {t.mean}: {result.stats.mean.toFixed(3)} | {t.min}: {result.stats.min.toFixed(3)} | {t.max}: {result.stats.max.toFixed(3)} | {t.std}: {result.stats.std.toFixed(3)}
               </div>
             </div>
 
@@ -221,7 +297,7 @@ export const NdviOptionBPanel: React.FC<NdviOptionBPanelProps> = ({
                   ) : (
                     <Download className="w-3.5 h-3.5" />
                   )}
-                  Download NDVI GeoTIFF
+                  {t.downloadNdviTiff}
                 </span>
                 <span className="font-mono text-[10px] text-slate-400">Float32 .tif</span>
               </button>
@@ -238,7 +314,7 @@ export const NdviOptionBPanel: React.FC<NdviOptionBPanelProps> = ({
                   ) : (
                     <Download className="w-3.5 h-3.5" />
                   )}
-                  Download Sentinel-2 Bands (6-band)
+                  {t.downloadS2Tiff}
                 </span>
                 <span className="font-mono text-[10px] text-slate-400">B2,B3,B4,B8,B11,B12</span>
               </button>
@@ -256,7 +332,7 @@ export const NdviOptionBPanel: React.FC<NdviOptionBPanelProps> = ({
                     ) : (
                       <Download className="w-3.5 h-3.5" />
                     )}
-                    Download NDVI Change (dNDVI)
+                    {t.downloadDiffTiff}
                   </span>
                   <span className="font-mono text-[10px] text-slate-400">
                     vs {result.change.baselineYear}
@@ -269,7 +345,7 @@ export const NdviOptionBPanel: React.FC<NdviOptionBPanelProps> = ({
               <div className="p-2.5 rounded border border-slate-200 bg-slate-50 space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-slate-900">
-                    Change vs {result.change.baselineYear}
+                    {t.changeVs} {result.change.baselineYear}
                   </span>
                   <label className="inline-flex items-center gap-1 text-[11px] text-slate-700 cursor-pointer">
                     <input
@@ -278,12 +354,12 @@ export const NdviOptionBPanel: React.FC<NdviOptionBPanelProps> = ({
                       onChange={(e) => onToggleDeclineLayer(e.target.checked)}
                       className="rounded border-slate-300 text-red-600 focus:ring-red-600"
                     />
-                    Highlight decline
+                    {t.highlightDecline}
                   </label>
                 </div>
                 <div className="font-mono text-[11px] text-slate-800 tabular-nums">
-                  Mean dNDVI: {result.change.meanDiff >= 0 ? '+' : ''}
-                  {result.change.meanDiff.toFixed(3)} · Decline (&le;-0.15):{' '}
+                  {t.mean} dNDVI: {result.change.meanDiff >= 0 ? '+' : ''}
+                  {result.change.meanDiff.toFixed(3)} · {t.decline} (&le;-0.15):{' '}
                   <strong className="text-red-700">
                     {result.change.declineHa.toFixed(1)} ha ({result.change.declinePct}%)
                   </strong>
@@ -292,11 +368,11 @@ export const NdviOptionBPanel: React.FC<NdviOptionBPanelProps> = ({
             )}
 
             <div className="pt-1 border-t border-slate-200">
-              <NdviClassBarChart classes={result.classes} />
+              <NdviClassBarChart classes={result.classes} lang={lang} />
             </div>
 
             <div className="pt-2 border-t border-slate-200">
-              <NdviTimeSeriesChart points={result.timeSeries} />
+              <NdviTimeSeriesChart points={result.timeSeries} lang={lang} />
             </div>
           </>
         )}

@@ -1,10 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import {
   AlertTriangle,
   BoxSelect,
   Crosshair,
-  Info,
   Layers,
   Loader2,
   LocateFixed,
@@ -16,15 +15,24 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import uzbekistanBoundary from '../data/uzbekistanBoundary.json';
+import { translations, type Language } from '../lib/i18n';
 import {
   computeGeodesicAreaHa,
   createBoxVertices,
   getBboxFromVertices,
   MAX_AREA_KM2,
-  RELATIVE_RISK_NOTE,
   RISK_COLORS,
   WARN_AREA_KM2,
 } from '../lib/predictions';
+import {
+  REGION_META,
+  REGION_ORDER,
+  TIER_COLORS,
+} from '../lib/risk2030Data';
+import {
+  buildTerritorialHotspotImage,
+  buildTerritorialRiskImage,
+} from '../lib/territorialOverlay';
 import type {
   ChoroplethCellFeature,
   DrawnShape,
@@ -33,6 +41,13 @@ import type {
   PredictionRecord,
 } from '../types/deforestation';
 import { NDVI_LEGEND_ITEMS, type AppMode, type NdviAnalyzeResult } from '../types/ndvi';
+import type {
+  GridColorMetric,
+  HighRiskPixel,
+  RegionId,
+  RiskGridCell1Km,
+  ShapeRiskAnalysis,
+} from '../types/risk2030';
 
 export type BasemapMode = 'map' | 'topo' | 'satellite';
 export type DrawMode = 'none' | 'box' | 'polygon';
@@ -42,21 +57,41 @@ export interface MapViewport {
   zoom: number;
 }
 
-// Center on Uzbekistan mountain / Charvak region (no pre-loaded predictions)
-export const DEFAULT_CENTER: [number, number] = [41.32, 70.12];
-export const DEFAULT_ZOOM = 10;
+// Clean default viewport centered on Uzbekistan mountain belt
+export const DEFAULT_CENTER: [number, number] = [41.15, 70.1];
+export const DEFAULT_ZOOM = 7;
 
 function ndviToRgba(v: number): [number, number, number, number] {
-  if (v < 0.1) return [185, 28, 28, 215];     // 0 - 0.1 Bare / Water (#b91c1c)
-  if (v < 0.3) return [234, 88, 12, 215];     // 0.1 - 0.3 Sparse (#ea580c)
-  if (v < 0.5) return [253, 224, 71, 215];    // 0.3 - 0.5 Grassland (#fde047)
-  if (v < 0.7) return [132, 204, 22, 215];    // 0.5 - 0.7 Shrub/Crop (#84cc16)
-  if (v < 0.85) return [22, 163, 74, 215];    // 0.7 - 0.85 Dense (#16a34a)
-  return [20, 83, 45, 225];                   // 0.85+ Very Dense (#14532d)
+  if (v < 0.1) return [185, 28, 28, 215];
+  if (v < 0.3) return [234, 88, 12, 215];
+  if (v < 0.5) return [253, 224, 71, 215];
+  if (v < 0.7) return [132, 204, 22, 215];
+  if (v < 0.85) return [22, 163, 74, 215];
+  return [20, 83, 45, 225];
 }
 
 interface InteractiveMapProps {
+  lang?: Language;
   mode: AppMode;
+  // 2025->2030 Risk Atlas layers (clean by default; territorial overlays on ROI/region)
+  gridCells1Km: RiskGridCell1Km[];
+  highRiskPixels: HighRiskPixel[];
+  shapeAnalysis?: ShapeRiskAnalysis | null;
+  selectedRegion: RegionId | 'all';
+  onSelectRegion: (region: RegionId | 'all') => void;
+  gridMetric: GridColorMetric;
+  onChangeGridMetric: (metric: GridColorMetric) => void;
+  showGridLayer: boolean;
+  onToggleGridLayer: (next: boolean) => void;
+  showHighRiskLayer: boolean;
+  onToggleHighRiskLayer: (next: boolean) => void;
+  isLoadingGrid?: boolean;
+  isLoadingHotspots?: boolean;
+  fitRegionTrigger?: number;
+  focusTarget?: { lat: number; lon: number; zoom?: number; trigger: number } | null;
+  onSelectGridCell?: (cell: RiskGridCell1Km) => void;
+  onSelectHighRiskPixel?: (pixel: HighRiskPixel) => void;
+  // Optional fallback custom 30 m ROI & NDVI layers
   records: PredictionRecord[];
   cells: ChoroplethCellFeature[];
   ndviResult?: NdviAnalyzeResult | null;
@@ -99,9 +134,9 @@ function buildCellPopupHtml(cell: ChoroplethCellFeature): string {
   const color = RISK_COLORS[p.risk_level] ?? '#64748b';
   return `<div style="font-family:'DM Sans',sans-serif; font-size:12px; padding:10px 12px; min-width:210px; color:#0f172a;">
     <div style="display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid #e2e8f0; padding-bottom:6px; margin-bottom:6px;">
-      <span style="font-weight:700; color:${color};">${p.risk_level} Risk Cell</span>
+      <span style="font-weight:700; color:${color};">${p.risk_level} Risk Cell (30 m ROI)</span>
     </div>
-    <div class="mono" style="font-size:11.5px; line-height:1.65;">
+    <div class="font-mono" style="font-size:11.5px; line-height:1.65;">
       <div>risk_score: <strong>${p.risk_score.toFixed(1)}</strong></div>
       <div>n_pixels: <strong>${p.n_pixels}</strong></div>
       <div>share_high: <strong>${(p.share_high * 100).toFixed(1)}%</strong> (${p.share_high.toFixed(3)})</div>
@@ -109,8 +144,57 @@ function buildCellPopupHtml(cell: ChoroplethCellFeature): string {
   </div>`;
 }
 
+function build1KmGridPopupHtml(cell: RiskGridCell1Km, lang: Language): string {
+  const meta = REGION_META[cell.region];
+  const regLabel = lang === 'uz' ? meta.labelUz : meta.label;
+  const tierColor = TIER_COLORS[cell.cell_tier] ?? '#64748b';
+  return `<div style="font-family:'DM Sans',sans-serif; font-size:12px; padding:10px 12px; min-width:220px; color:#0f172a;">
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; border-bottom:1px solid #e2e8f0; padding-bottom:6px; margin-bottom:6px;">
+      <span style="font-weight:700; color:#0f172a;">${regLabel}</span>
+      <span style="font-weight:700; color:${tierColor};">${cell.cell_tier} Risk</span>
+    </div>
+    <div style="font-size:11.5px; line-height:1.6; color:#334155;">
+      <div>Top-risk vegetation share: <strong style="color:#0f172a;">${(cell.high_share * 100).toFixed(1)}%</strong></div>
+      <div>2025 vegetation pixels: <strong style="color:#0f172a;">${cell.pixels.toLocaleString()}</strong></div>
+    </div>
+  </div>`;
+}
+
+function buildHotspotPopupHtml(px: HighRiskPixel, lang: Language): string {
+  const meta = REGION_META[px.region];
+  const regLabel = lang === 'uz' ? meta.labelUz : meta.label;
+  return `<div style="font-family:'DM Sans',sans-serif; font-size:12px; padding:10px 12px; min-width:210px; color:#0f172a;">
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; border-bottom:1px solid #e2e8f0; padding-bottom:6px; margin-bottom:6px;">
+      <span style="font-weight:700; color:#dc2626;">Top-Risk Zone</span>
+      <span style="font-size:11px; color:#475569;">${regLabel}</span>
+    </div>
+    <div style="font-size:11.5px; line-height:1.6; color:#334155;">
+      <div>2025 NDVI greenness: <strong style="color:#0f172a;">${px.ndvi2025.toFixed(2)}</strong></div>
+      <div style="color:#64748b;">Top 10% risk tier for 2025–2030 NDVI decline</div>
+    </div>
+  </div>`;
+}
+
 export const InteractiveMap: React.FC<InteractiveMapProps> = ({
+  lang = 'en',
   mode,
+  gridCells1Km,
+  highRiskPixels,
+  shapeAnalysis = null,
+  selectedRegion,
+  onSelectRegion,
+  gridMetric,
+  onChangeGridMetric,
+  showGridLayer,
+  onToggleGridLayer,
+  showHighRiskLayer,
+  onToggleHighRiskLayer,
+  isLoadingGrid = false,
+  isLoadingHotspots = false,
+  fitRegionTrigger = 0,
+  focusTarget = null,
+  onSelectGridCell,
+  onSelectHighRiskPixel,
   records,
   cells,
   ndviResult = null,
@@ -143,12 +227,15 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   const satLayerRef = useRef<L.TileLayer | null>(null);
   const canvasRendererRef = useRef<L.Canvas | null>(null);
   const uzBoundaryLayerRef = useRef<L.LayerGroup | null>(null);
+  const territorialRiskOverlayRef = useRef<L.ImageOverlay | null>(null);
+  const territorialHotspotOverlayRef = useRef<L.ImageOverlay | null>(null);
   const cellsLayerRef = useRef<L.GeoJSON | null>(null);
   const ndviOverlayRef = useRef<L.ImageOverlay | null>(null);
   const declineOverlayRef = useRef<L.ImageOverlay | null>(null);
   const shapeLayerRef = useRef<L.LayerGroup | null>(null);
   const draftLayerRef = useRef<L.LayerGroup | null>(null);
 
+  const t = translations[lang];
   const [localBasemap, setLocalBasemap] = useState<BasemapMode>('topo');
   const basemap = controlledBasemap ?? localBasemap;
   const setBasemap = (next: BasemapMode) => {
@@ -161,12 +248,15 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     setLocalShowUzBoundary(next);
     onToggleUzBoundary?.(next);
   };
-  const [mlLayerOpacity, setMlLayerOpacity] = useState<number>(0.75);
+  const [mlLayerOpacity, setMlLayerOpacity] = useState<number>(0.78);
   const [drawMode, setDrawModeState] = useState<DrawMode>('none');
   const setDrawMode = (next: DrawMode) => {
     setDrawModeState(next);
     onDrawModeChange?.(next);
   };
+  const [currentZoom, setCurrentZoom] = useState<number>(
+    initialViewport?.zoom ?? DEFAULT_ZOOM
+  );
   const [cursorCoords, setCursorCoords] = useState<LatLngPoint>({
     lat: (initialViewport?.center ?? DEFAULT_CENTER)[0],
     lon: (initialViewport?.center ?? DEFAULT_CENTER)[1],
@@ -190,6 +280,12 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   onShapeDrawnRef.current = onShapeDrawn;
   const onSelectRecordRef = useRef(onSelectRecord);
   onSelectRecordRef.current = onSelectRecord;
+  const onSelectGridCellRef = useRef(onSelectGridCell);
+  onSelectGridCellRef.current = onSelectGridCell;
+  const onSelectHighRiskPixelRef = useRef(onSelectHighRiskPixel);
+  onSelectHighRiskPixelRef.current = onSelectHighRiskPixel;
+  const langRef = useRef<Language>(lang);
+  langRef.current = lang;
 
   const hoverPointRef = useRef<LatLngPoint | null>(hoverPoint);
   hoverPointRef.current = hoverPoint;
@@ -201,6 +297,44 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   const boxAwaitingSecondCornerRef = useRef<boolean>(false);
   const lastFitTriggerRef = useRef<number>(0);
   const lastFitShapeTriggerRef = useRef<number>(0);
+  const lastFitRegionTriggerRef = useRef<number>(0);
+  const lastFocusTriggerRef = useRef<number>(0);
+
+  // Active territorial cells & hotspots:
+  // If user drew a polygon/box, scope strictly to the drawn ROI.
+  // Else if a specific region is selected AND layer is toggled on, scope to that region.
+  // Else (clean default map), keep empty unless user explicitly toggled layer ON for all regions.
+  const activeGridCells = useMemo(() => {
+    if (activeShape && shapeAnalysis) {
+      return shapeAnalysis.cells;
+    }
+    if (!showGridLayer) return [];
+    if (selectedRegion !== 'all') {
+      return gridCells1Km.filter((c) => c.region === selectedRegion);
+    }
+    return gridCells1Km;
+  }, [activeShape, shapeAnalysis, showGridLayer, selectedRegion, gridCells1Km]);
+
+  const activeHotspotPixels = useMemo(() => {
+    if (!showHighRiskLayer) return [];
+    if (activeShape && shapeAnalysis) {
+      return shapeAnalysis.highRiskPixels;
+    }
+    if (selectedRegion !== 'all') {
+      return highRiskPixels.filter((p) => p.region === selectedRegion);
+    }
+    return highRiskPixels;
+  }, [showHighRiskLayer, activeShape, shapeAnalysis, selectedRegion, highRiskPixels]);
+
+  const activeGridCellsRef = useRef<RiskGridCell1Km[]>(activeGridCells);
+  activeGridCellsRef.current = activeGridCells;
+  const activeHotspotsRef = useRef<HighRiskPixel[]>(activeHotspotPixels);
+  activeHotspotsRef.current = activeHotspotPixels;
+  const showTerritorialGridRef = useRef<boolean>(false);
+  showTerritorialGridRef.current =
+    mode === 'risk' && ((Boolean(activeShape) && showGridLayer) || (showGridLayer && activeGridCells.length > 0));
+  const showTerritorialHotspotsRef = useRef<boolean>(false);
+  showTerritorialHotspotsRef.current = mode === 'risk' && showHighRiskLayer && activeHotspotPixels.length > 0;
 
   const emitShape = (kind: 'box' | 'polygon', vertices: LatLngPoint[]) => {
     if (vertices.length < 3) return;
@@ -310,9 +444,11 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
 
     const saveViewport = () => {
       const c = map.getCenter();
+      const z = map.getZoom();
+      setCurrentZoom(z);
       onViewportChangeRef.current?.({
         center: [c.lat, c.lng],
-        zoom: map.getZoom(),
+        zoom: z,
       });
     };
     map.on('moveend', saveViewport);
@@ -331,12 +467,12 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     };
 
     map.on('mousedown', (e: L.LeafletMouseEvent) => {
-      const mode = drawModeRef.current;
-      if (mode === 'none') return;
+      const dMode = drawModeRef.current;
+      if (dMode === 'none') return;
       if (e.originalEvent && e.originalEvent.button !== 0) return;
 
       const pt = { lat: e.latlng.lat, lon: e.latlng.lng };
-      if (mode === 'box') {
+      if (dMode === 'box') {
         if (boxAwaitingSecondCornerRef.current && draftPointsRef.current.length >= 1) {
           commitBoxRef.current(draftPointsRef.current[0], pt);
           return;
@@ -376,14 +512,14 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     });
 
     const onTouchStart = (ev: TouchEvent) => {
-      const mode = drawModeRef.current;
-      if (mode === 'none' || ev.touches.length !== 1) return;
+      const dMode = drawModeRef.current;
+      if (dMode === 'none' || ev.touches.length !== 1) return;
       ev.preventDefault();
-      const t = ev.touches[0];
-      const { pt, pixel } = getPtFromClient(t.clientX, t.clientY);
+      const tEv = ev.touches[0];
+      const { pt, pixel } = getPtFromClient(tEv.clientX, tEv.clientY);
       setCursorCoords(pt);
 
-      if (mode === 'box') {
+      if (dMode === 'box') {
         if (boxAwaitingSecondCornerRef.current && draftPointsRef.current.length >= 1) {
           commitBoxRef.current(draftPointsRef.current[0], pt);
           return;
@@ -392,7 +528,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
         dragStartRef.current = { pt, pixel, active: true };
         setDraftPoints([pt]);
         setHoverPoint(pt);
-      } else if (mode === 'polygon') {
+      } else if (dMode === 'polygon') {
         setDraftPoints((prev) => [...prev, pt]);
         setHoverPoint(pt);
       }
@@ -401,8 +537,8 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     const onTouchMove = (ev: TouchEvent) => {
       if (drawModeRef.current === 'none' || ev.touches.length !== 1) return;
       ev.preventDefault();
-      const t = ev.touches[0];
-      const { pt } = getPtFromClient(t.clientX, t.clientY);
+      const tEv = ev.touches[0];
+      const { pt } = getPtFromClient(tEv.clientX, tEv.clientY);
       setCursorCoords(pt);
       setHoverPoint(pt);
     };
@@ -412,8 +548,8 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       const start = dragStartRef.current;
       if (!start || !start.active) return;
       ev.preventDefault();
-      const t = ev.changedTouches[0];
-      const { pt, pixel } = getPtFromClient(t.clientX, t.clientY);
+      const tEv = ev.changedTouches[0];
+      const { pt, pixel } = getPtFromClient(tEv.clientX, tEv.clientY);
       const dist = Math.hypot(pixel.x - start.pixel.x, pixel.y - start.pixel.y);
       dragStartRef.current = null;
 
@@ -450,6 +586,61 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       if (drawModeRef.current === 'polygon') {
         const pt = { lat: e.latlng.lat, lon: e.latlng.lng };
         setDraftPoints((prev) => [...prev, pt]);
+        return;
+      }
+
+      if (drawModeRef.current !== 'none') return;
+
+      const clickLat = e.latlng.lat;
+      const clickLon = e.latlng.lng;
+
+      // Inspect High-tier territorial hotspot if active and nearby
+      if (showTerritorialHotspotsRef.current && activeHotspotsRef.current.length > 0) {
+        const hPixels = activeHotspotsRef.current;
+        let nearestPx: HighRiskPixel | null = null;
+        let bestD2 = 0.000018; // ~0.0042 deg radius
+        for (let i = 0; i < hPixels.length; i++) {
+          const p = hPixels[i];
+          const dLat = p.lat - clickLat;
+          const dLon = p.lon - clickLon;
+          const d2 = dLat * dLat + dLon * dLon;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            nearestPx = p;
+          }
+        }
+        if (nearestPx) {
+          L.popup({ maxWidth: 270 })
+            .setLatLng([nearestPx.lat, nearestPx.lon])
+            .setContent(buildHotspotPopupHtml(nearestPx, langRef.current))
+            .openOn(map);
+          onSelectHighRiskPixelRef.current?.(nearestPx);
+          return;
+        }
+      }
+
+      // Inspect 1 km territorial cell if visible
+      if (showTerritorialGridRef.current && activeGridCellsRef.current.length > 0) {
+        const cellsList = activeGridCellsRef.current;
+        let nearestCell: RiskGridCell1Km | null = null;
+        let bestD2 = 0.00009; // ~0.0095 deg radius
+        for (let i = 0; i < cellsList.length; i++) {
+          const c = cellsList[i];
+          const dLat = c.cell_lat - clickLat;
+          const dLon = c.cell_lon - clickLon;
+          const d2 = dLat * dLat + dLon * dLon;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            nearestCell = c;
+          }
+        }
+        if (nearestCell) {
+          L.popup({ maxWidth: 280 })
+            .setLatLng([nearestCell.cell_lat, nearestCell.cell_lon])
+            .setContent(build1KmGridPopupHtml(nearestCell, langRef.current))
+            .openOn(map);
+          onSelectGridCellRef.current?.(nearestCell);
+        }
       }
     });
 
@@ -522,6 +713,36 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     }
   }, [basemap]);
 
+  // Fit bounds when selectedRegion changes via fitRegionTrigger
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || fitRegionTrigger === 0 || fitRegionTrigger === lastFitRegionTriggerRef.current) {
+      return;
+    }
+    lastFitRegionTriggerRef.current = fitRegionTrigger;
+    if (selectedRegion === 'all') {
+      map.setView(DEFAULT_CENTER, DEFAULT_ZOOM, { animate: true });
+    } else {
+      const [minLon, minLat, maxLon, maxLat] = REGION_META[selectedRegion].bbox;
+      map.fitBounds(
+        [
+          [minLat, minLon],
+          [maxLat, maxLon],
+        ],
+        { padding: [36, 36], maxZoom: 12 }
+      );
+    }
+  }, [fitRegionTrigger, selectedRegion]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !focusTarget || focusTarget.trigger === 0 || focusTarget.trigger === lastFocusTriggerRef.current) {
+      return;
+    }
+    lastFocusTriggerRef.current = focusTarget.trigger;
+    map.setView([focusTarget.lat, focusTarget.lon], focusTarget.zoom ?? 14, { animate: true });
+  }, [focusTarget]);
+
   // Render Uzbekistan national boundary GeoJSON
   useEffect(() => {
     const group = uzBoundaryLayerRef.current;
@@ -532,7 +753,6 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     if (!showUzBoundary) return;
 
     const isSat = basemap === 'satellite';
-    // Subtle outer casing for legibility across light/dark basemaps
     L.geoJSON(uzbekistanBoundary as GeoJSON.GeoJsonObject, {
       style: {
         renderer,
@@ -544,7 +764,6 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       },
     }).addTo(group);
 
-    // Primary Uzbekistan border stroke
     L.geoJSON(uzbekistanBoundary as GeoJSON.GeoJsonObject, {
       style: {
         renderer,
@@ -557,6 +776,95 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       },
     }).addTo(group);
   }, [showUzBoundary, basemap]);
+
+  // Render Smooth Territorial 2025->2030 Risk Layer (NO dots, NO grid squares)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (territorialRiskOverlayRef.current) {
+      map.removeLayer(territorialRiskOverlayRef.current);
+      territorialRiskOverlayRef.current = null;
+    }
+
+    const shouldRender =
+      mode === 'risk' &&
+      showGridLayer &&
+      activeGridCells.length > 0 &&
+      (Boolean(activeShape) || selectedRegion !== 'all' || showGridLayer);
+
+    if (!shouldRender) return;
+
+    // If all 6 regions are toggled on simultaneously, render each region cleanly as its own territory overlay
+    // or if scoped to drawn ROI / single region, render a single tight territorial image.
+    const groupsToRender: RiskGridCell1Km[][] =
+      !activeShape && selectedRegion === 'all'
+        ? REGION_ORDER.map((r) => activeGridCells.filter((c) => c.region === r)).filter(
+            (arr) => arr.length > 0
+          )
+        : [activeGridCells];
+
+    const layerGroup = L.layerGroup();
+    for (const cellsGroup of groupsToRender) {
+      const img = buildTerritorialRiskImage(cellsGroup, gridMetric, activeShape);
+      if (img) {
+        L.imageOverlay(img.dataUrl, img.bounds, {
+          opacity: mlLayerOpacity,
+          interactive: false,
+          className: 'risk-area-overlay',
+        }).addTo(layerGroup);
+      }
+    }
+
+    const combined = layerGroup.getLayers()[0] as L.ImageOverlay | undefined;
+    if (groupsToRender.length === 1 && combined) {
+      combined.addTo(map);
+      territorialRiskOverlayRef.current = combined;
+    } else if (groupsToRender.length > 1) {
+      // Store a lightweight ImageOverlay wrapper or group
+      const fg = L.layerGroup(layerGroup.getLayers()).addTo(map);
+      territorialRiskOverlayRef.current = fg as unknown as L.ImageOverlay;
+    }
+  }, [mode, showGridLayer, activeGridCells, gridMetric, activeShape, selectedRegion, mlLayerOpacity]);
+
+  // Render Smooth Territorial High-Tier Hotspot Zones (NO individual dots!)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (territorialHotspotOverlayRef.current) {
+      map.removeLayer(territorialHotspotOverlayRef.current);
+      territorialHotspotOverlayRef.current = null;
+    }
+
+    if (mode !== 'risk' || !showHighRiskLayer || activeHotspotPixels.length === 0) return;
+
+    const groupsToRender: HighRiskPixel[][] =
+      !activeShape && selectedRegion === 'all'
+        ? REGION_ORDER.map((r) => activeHotspotPixels.filter((p) => p.region === r)).filter(
+            (arr) => arr.length > 0
+          )
+        : [activeHotspotPixels];
+
+    const overlays: L.Layer[] = [];
+    for (const pxGroup of groupsToRender) {
+      const img = buildTerritorialHotspotImage(pxGroup, activeShape);
+      if (img) {
+        overlays.push(
+          L.imageOverlay(img.dataUrl, img.bounds, {
+            opacity: Math.min(1, mlLayerOpacity + 0.12),
+            interactive: false,
+            className: 'risk-area-overlay',
+          })
+        );
+      }
+    }
+
+    if (overlays.length > 0) {
+      const fg = L.layerGroup(overlays).addTo(map);
+      territorialHotspotOverlayRef.current = fg as unknown as L.ImageOverlay;
+    }
+  }, [mode, showHighRiskLayer, activeHotspotPixels, activeShape, selectedRegion, mlLayerOpacity]);
 
   useEffect(() => {
     if (externalDrawMode !== undefined && externalDrawMode !== drawModeRef.current) {
@@ -584,7 +892,6 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     );
   }, [fitShapeTrigger, activeShape]);
 
-  // Fit bounds when manual file upload triggers fitBoundsTrigger
   useEffect(() => {
     const map = mapRef.current;
     if (!map || fitBoundsTrigger === 0 || fitBoundsTrigger === lastFitTriggerRef.current) {
@@ -627,7 +934,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
           weight: 2.5,
           dashArray: guardrail?.state === 'blocked' ? '6 6' : undefined,
           fillColor: color,
-          fillOpacity: guardrail?.state === 'blocked' ? 0.14 : 0.04,
+          fillOpacity: guardrail?.state === 'blocked' ? 0.14 : 0.03,
           interactive: false,
         }
       ).addTo(group);
@@ -708,7 +1015,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     }
   }, [drawMode, draftPoints, hoverPoint]);
 
-  // Render Option A Risk Cells ONLY when mode === 'risk'
+  // Render optional live 30 m ROI cells if user ran GEE fallback
   useEffect(() => {
     const map = mapRef.current;
     const renderer = canvasRendererRef.current;
@@ -732,10 +1039,10 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
           return {
             renderer,
             fillColor: RISK_COLORS[level] ?? '#9ca3af',
-            color: '#334155',
-            weight: 0.6,
-            opacity: Math.min(1, mlLayerOpacity + 0.15),
-            fillOpacity: mlLayerOpacity,
+            color: '#0f172a',
+            weight: 0.4,
+            opacity: Math.min(0.8, mlLayerOpacity),
+            fillOpacity: mlLayerOpacity * 0.75,
           };
         },
         onEachFeature: (feat, layer) => {
@@ -769,7 +1076,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     cellsLayerRef.current = geojsonLayer;
   }, [mode, cells, showMlLayer, mlLayerOpacity]);
 
-  // Render Option B Live NDVI & Decline Raster Overlays ONLY when mode === 'ndvi'
+  // Render Live NDVI & Decline Raster Overlays ONLY when mode === 'ndvi'
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -888,11 +1195,32 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     return null;
   })();
 
+  const hasVisibleTerritory =
+    mode === 'risk' &&
+    ((showGridLayer && activeGridCells.length > 0) ||
+      (showHighRiskLayer && activeHotspotPixels.length > 0));
+
   return (
     <div className="relative flex flex-col bg-white border border-slate-200 rounded-md overflow-hidden">
       {/* Compact Map Control Bar */}
       <div className="relative z-20 flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-white border-b border-slate-200">
         <div className="flex flex-wrap items-center gap-1.5">
+          {mode === 'risk' && (
+            <select
+              aria-label="Filter study region"
+              value={selectedRegion}
+              onChange={(e) => onSelectRegion(e.target.value as RegionId | 'all')}
+              className="px-2.5 py-1.5 text-xs font-semibold rounded border border-slate-300 bg-slate-50 text-slate-900 hover:bg-slate-100 whitespace-nowrap shrink-0"
+            >
+              <option value="all">{t.allRegions} (Clean Map)</option>
+              {REGION_ORDER.map((r) => (
+                <option key={r} value={r}>
+                  {lang === 'uz' ? REGION_META[r].labelUz : REGION_META[r].label}
+                </option>
+              ))}
+            </select>
+          )}
+
           <button
             type="button"
             onClick={() => {
@@ -913,7 +1241,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
             }`}
           >
             <BoxSelect className="w-3.5 h-3.5" />
-            Draw Box
+            {t.drawBox}
           </button>
 
           <button
@@ -936,7 +1264,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
             }`}
           >
             <Pentagon className="w-3.5 h-3.5" />
-            Draw Polygon
+            {t.drawPolygon}
           </button>
 
           {drawMode === 'polygon' && draftPoints.length >= 3 && (
@@ -945,7 +1273,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
               onClick={finishPolygon}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded bg-emerald-600 text-white hover:bg-emerald-700 whitespace-nowrap shrink-0"
             >
-              Finish ({draftPoints.length} pts)
+              {t.finish} ({draftPoints.length} {t.ptsUnit})
             </button>
           )}
 
@@ -956,7 +1284,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
               className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
             >
               <X className="w-3.5 h-3.5" />
-              Cancel
+              {t.cancel}
             </button>
           )}
 
@@ -976,11 +1304,11 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                     { padding: [36, 36], maxZoom: 15 }
                   );
                 }}
-                title="Zoom map to drawn area"
+                title={t.zoomToAreaTitle}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
               >
                 <LocateFixed className="w-3.5 h-3.5" />
-                Focus Area
+                {t.focusArea}
               </button>
               <button
                 type="button"
@@ -988,13 +1316,13 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                Clear Shape
+                {t.clearShape}
               </button>
             </>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800 cursor-pointer whitespace-nowrap">
             <input
               type="checkbox"
@@ -1002,38 +1330,88 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
               onChange={(e) => setShowUzBoundary(e.target.checked)}
               className="rounded border-slate-300 text-slate-800 focus:ring-slate-600"
             />
-            UZ Border
+            {t.uzBorder}
           </label>
 
           {mode === 'risk' ? (
-            <div className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 whitespace-nowrap">
-              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+            <>
+              <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800 cursor-pointer whitespace-nowrap">
                 <input
                   type="checkbox"
-                  checked={showMlLayer}
-                  onChange={(e) => onToggleMlLayer(e.target.checked)}
-                  className="rounded border-slate-300 text-sky-700 focus:ring-sky-600"
+                  checked={showGridLayer}
+                  onChange={(e) => onToggleGridLayer(e.target.checked)}
+                  className="rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
                 />
                 <Layers className="w-3.5 h-3.5 text-slate-500" />
-                Risk Cells
+                {t.riskCells}
               </label>
-              {showMlLayer && (
+
+              {showGridLayer && (
+                <div className="inline-flex rounded border border-slate-300 overflow-hidden text-[11px] bg-white">
+                  {(
+                    [
+                      ['cell_tier', t.metricTier],
+                      ['mean_risk', t.metricMeanRisk],
+                      ['max_risk', t.metricMaxRisk],
+                    ] as [GridColorMetric, string][]
+                  ).map(([mKey, mLabel]) => (
+                    <button
+                      key={mKey}
+                      type="button"
+                      onClick={() => onChangeGridMetric(mKey)}
+                      className={`px-2 py-1 font-medium transition-colors whitespace-nowrap ${
+                        gridMetric === mKey
+                          ? 'bg-slate-900 text-white'
+                          : 'text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      {mLabel}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800 cursor-pointer whitespace-nowrap">
+                <input
+                  type="checkbox"
+                  checked={showHighRiskLayer}
+                  onChange={(e) => onToggleHighRiskLayer(e.target.checked)}
+                  className="rounded border-slate-300 text-red-600 focus:ring-red-600"
+                />
+                {t.highRiskHotspots}
+              </label>
+
+              {cells.length > 0 && (
+                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800 cursor-pointer whitespace-nowrap">
+                  <input
+                    type="checkbox"
+                    checked={showMlLayer}
+                    onChange={(e) => onToggleMlLayer(e.target.checked)}
+                    className="rounded border-slate-300 text-sky-700 focus:ring-sky-600"
+                  />
+                  ROI 30 m
+                </label>
+              )}
+
+              {(hasVisibleTerritory || (cells.length > 0 && showMlLayer)) && (
                 <div className="inline-flex items-center gap-1.5 pl-2 border-l border-slate-300">
-                  <span className="text-[11px] text-slate-500">Opacity:</span>
+                  <span className="text-[11px] text-slate-500">{t.opacity}:</span>
                   <input
                     type="range"
-                    min={0.1}
+                    min={0.2}
                     max={1.0}
                     step={0.05}
                     value={mlLayerOpacity}
                     onChange={(e) => setMlLayerOpacity(Number(e.target.value))}
-                    className="w-20 accent-sky-700 cursor-pointer"
-                    title="Adjust heatmap opacity"
+                    className="w-16 accent-slate-800 cursor-pointer"
+                    title="Adjust territory opacity"
                   />
-                  <span className="font-mono text-[11px] text-slate-600 w-8">{Math.round(mlLayerOpacity * 100)}%</span>
+                  <span className="font-mono text-[11px] text-slate-600 w-8">
+                    {Math.round(mlLayerOpacity * 100)}%
+                  </span>
                 </div>
               )}
-            </div>
+            </>
           ) : (
             <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800 cursor-pointer whitespace-nowrap">
               <input
@@ -1043,23 +1421,23 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                 className="rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
               />
               <Layers className="w-3.5 h-3.5 text-slate-500" />
-              NDVI Layer
+              {t.ndviLayer}
             </label>
           )}
 
           <div className="inline-flex rounded border border-slate-300 overflow-hidden text-xs">
-            {(['map', 'topo', 'satellite'] as BasemapMode[]).map((mode) => (
+            {(['map', 'topo', 'satellite'] as BasemapMode[]).map((bMode) => (
               <button
-                key={mode}
+                key={bMode}
                 type="button"
-                onClick={() => setBasemap(mode)}
-                className={`px-2 py-1 capitalize font-medium transition-colors ${
-                  basemap === mode
+                onClick={() => setBasemap(bMode)}
+                className={`px-2 py-1 font-medium transition-colors whitespace-nowrap ${
+                  basemap === bMode
                     ? 'bg-slate-900 text-white'
                     : 'bg-white text-slate-600 hover:bg-slate-50'
                 }`}
               >
-                {mode}
+                {bMode === 'map' ? t.basemapMap : bMode === 'topo' ? t.basemapTopo : t.basemapSat}
               </button>
             ))}
           </div>
@@ -1072,9 +1450,9 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
           <span>
             {drawMode === 'box'
               ? draftPoints.length === 0
-                ? 'Drag across map or tap two corners to draw box'
-                : 'Tap opposite corner to score 30 m Sentinel-2 grid'
-              : `Tap vertices (${draftPoints.length} placed) · Finish or double-click`}
+                ? t.drawBoxHintStart
+                : t.drawBoxHintEnd
+              : `${t.drawPolyHint} (${draftPoints.length} ${t.placedSuffix}) · ${t.finishOrDblClick}`}
           </span>
           {liveDraftAreaKm2 !== null && (
             <span
@@ -1104,7 +1482,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
             onClick={onClearShape}
             className="px-2.5 py-1 rounded bg-red-600 text-white font-medium hover:bg-red-700 shrink-0"
           >
-            Reset
+            {t.reset}
           </button>
         </div>
       )}
@@ -1118,28 +1496,32 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
 
       {/* Large Map Canvas */}
       <div
-        className={`relative z-0 overflow-hidden h-[68vh] min-h-[460px] sm:min-h-[500px] max-h-[820px] w-full ${
+        className={`relative z-0 overflow-hidden h-[72vh] min-h-[480px] sm:min-h-[540px] max-h-[820px] w-full ${
           drawMode !== 'none' ? 'cursor-crosshair drawing-active' : ''
         }`}
       >
         <div ref={containerRef} className="w-full h-full" />
 
-        {isPredicting && (
+        {(isPredicting || isLoadingGrid || isLoadingHotspots) && (
           <div
             role="status"
             aria-live="polite"
             className="absolute top-3 left-3 z-[400] bg-white/95 border border-slate-300 rounded px-3 py-2 text-xs font-medium text-slate-800 shadow-sm flex items-center gap-2"
           >
-            <Loader2 className="w-4 h-4 text-sky-700 animate-spin shrink-0" />
+            <Loader2 className="w-4 h-4 text-emerald-700 animate-spin shrink-0" />
             <span>
               {mode === 'ndvi'
-                ? 'Analyzing Sentinel-2 NDVI & time series...'
-                : 'Fetching 30 m pixels & scoring cells...'}
+                ? t.analyzingNdviMap
+                : isLoadingHotspots
+                  ? t.loadingHotspots
+                  : isLoadingGrid
+                    ? t.loadingGrid
+                    : t.fetchingPixels}
             </span>
           </div>
         )}
 
-        {/* Zoom Controls */}
+        {/* Zoom Controls + Reset Overview */}
         <div className="absolute top-3 right-3 z-[400] flex flex-col bg-white/95 border border-slate-300 rounded shadow-sm overflow-hidden">
           <button
             type="button"
@@ -1153,44 +1535,100 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
             type="button"
             aria-label="Zoom out"
             onClick={() => mapRef.current?.zoomOut()}
-            className="p-2 text-slate-700 hover:bg-slate-100"
+            className="p-2 text-slate-700 hover:bg-slate-100 border-b border-slate-200"
           >
             <ZoomOut className="w-4 h-4" />
           </button>
+          {mode === 'risk' && (
+            <button
+              type="button"
+              aria-label={t.clearRegionFilter}
+              title={t.clearRegionFilter}
+              onClick={() => {
+                onSelectRegion('all');
+                mapRef.current?.setView(DEFAULT_CENTER, DEFAULT_ZOOM, { animate: true });
+              }}
+              className="p-2 text-slate-700 hover:bg-slate-100"
+            >
+              <LocateFixed className="w-4 h-4" />
+            </button>
+          )}
         </div>
 
         {/* Bottom Legend & Cursor Coordinates */}
         {mode === 'risk' ? (
-          <div className="absolute bottom-3 left-3 z-[400] bg-white/95 border border-slate-300 rounded px-3 py-2 text-xs shadow-sm pointer-events-none">
-            <div className="font-semibold text-slate-900 mb-1">Relative Risk Level</div>
-            <div className="flex flex-wrap items-center gap-3 text-slate-800 font-medium mb-1.5">
-              <span className="inline-flex items-center gap-1.5">
-                <span
-                  className="w-3 h-3 rounded-sm inline-block border border-slate-700/30"
-                  style={{ backgroundColor: RISK_COLORS.High }}
-                />
-                High (≥ 66.67)
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span
-                  className="w-3 h-3 rounded-sm inline-block border border-slate-700/30"
-                  style={{ backgroundColor: RISK_COLORS.Medium }}
-                />
-                Medium (33.33–66.67)
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span
-                  className="w-3 h-3 rounded-sm inline-block border border-slate-700/30"
-                  style={{ backgroundColor: RISK_COLORS.Low }}
-                />
-                Low (&lt; 33.33)
-              </span>
+          <div className="absolute bottom-3 left-3 z-[400] bg-white/95 border border-slate-300 rounded px-3 py-2 text-xs shadow-sm pointer-events-none max-w-[92%]">
+            <div className="font-semibold text-slate-900 mb-1">
+              {gridMetric === 'cell_tier'
+                ? t.relativeRiskLevel
+                : gridMetric === 'mean_risk'
+                  ? `${t.metricMeanRisk} (within-region ranking)`
+                  : `${t.metricMaxRisk} (within-region ranking)`}
             </div>
-            <div className="flex items-center gap-2 font-mono text-[11px] text-slate-600">
+
+            {gridMetric === 'cell_tier' ? (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-800 font-medium mb-1.5">
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className="w-3 h-3 rounded-xs inline-block border border-slate-700/30"
+                    style={{ backgroundColor: TIER_COLORS.High }}
+                  />
+                  {t.riskHighLabel}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className="w-3 h-3 rounded-xs inline-block border border-slate-700/30"
+                    style={{ backgroundColor: TIER_COLORS.Elevated }}
+                  />
+                  {t.riskElevatedLabel}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className="w-3 h-3 rounded-xs inline-block border border-slate-700/30"
+                    style={{ backgroundColor: TIER_COLORS.Medium }}
+                  />
+                  {t.riskMedLabel}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className="w-3 h-3 rounded-xs inline-block border border-slate-700/30"
+                    style={{ backgroundColor: TIER_COLORS.Low }}
+                  />
+                  {t.riskLowLabel}
+                </span>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-slate-800 font-mono text-[11px] mb-1.5">
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2.5 h-2.5 rounded-xs inline-block" style={{ backgroundColor: '#16a34a' }} />
+                  &lt;0.10
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2.5 h-2.5 rounded-xs inline-block" style={{ backgroundColor: '#65a30d' }} />
+                  0.10–0.20
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2.5 h-2.5 rounded-xs inline-block" style={{ backgroundColor: '#eab308' }} />
+                  0.20–0.40
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2.5 h-2.5 rounded-xs inline-block" style={{ backgroundColor: '#ea580c' }} />
+                  0.40–0.60
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2.5 h-2.5 rounded-xs inline-block" style={{ backgroundColor: '#dc2626' }} />
+                  ≥0.60
+                </span>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-600">
               <Crosshair className="w-3 h-3 text-slate-500" />
               <span>
                 {cursorCoords.lon.toFixed(5)}°E, {cursorCoords.lat.toFixed(5)}°N
               </span>
+              <span className="text-slate-400">·</span>
+              <span>z{currentZoom}</span>
               {activeShape && (
                 <>
                   <span className="text-slate-400">·</span>
@@ -1266,14 +1704,6 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
           </>
         )}
       </div>
-
-      {/* Permanent Interpretation Note Near the Map */}
-      {mode === 'risk' && (
-        <div className="px-3.5 py-2 bg-slate-50 border-t border-slate-200 text-xs text-slate-700 flex items-start gap-2">
-          <Info className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
-          <span>{RELATIVE_RISK_NOTE}</span>
-        </div>
-      )}
     </div>
   );
 };
