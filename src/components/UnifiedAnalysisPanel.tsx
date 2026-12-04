@@ -1,0 +1,651 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  BarChart3,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  FileText,
+  Loader2,
+  RefreshCw,
+  ShieldAlert,
+  X,
+} from 'lucide-react';
+import { translations, type Language } from '../lib/i18n';
+import { TIER_COLORS } from '../lib/risk2030Data';
+import type { DrawnShape } from '../types/deforestation';
+import type { NdviAnalyzeResult, NdviQueryParams } from '../types/ndvi';
+import type { RiskTier } from '../types/risk2030';
+import { NdviClassBarChart, NdviTimeSeriesChart } from './NdviCharts';
+
+export interface UnifiedRiskSummary {
+  overallTier: RiskTier;
+  highElevPct: number;
+  topRiskPct: number;
+  regionLabels: string[];
+  multiRegion: boolean;
+  hasRegionOverlap: boolean;
+  source: 'atlas' | 'client-ml';
+  meanRisk?: number;
+  maxRisk?: number;
+  scoredPixels?: number;
+  tierCounts?: Record<RiskTier, number>;
+}
+
+interface UnifiedAnalysisPanelProps {
+  lang: Language;
+  activeShape: DrawnShape | null;
+  selectedRegionLabel: string | null;
+  isNdviAnalyzing: boolean;
+  ndviResult: NdviAnalyzeResult | null;
+  ndviErrorMsg: string | null;
+  ndviParams: NdviQueryParams;
+  onChangeNdviParams: (next: NdviQueryParams) => void;
+  onRetryNdvi: () => void;
+  downloadingFormat: 'ndvi' | 's2' | 'diff' | null;
+  onDownloadGeoTiff: (format: 'ndvi' | 's2' | 'diff') => void;
+  riskSummary: UnifiedRiskSummary | null;
+  onOpenRegionalReport: () => void;
+  onClear: () => void;
+  onMobileSheetExpandChange?: (expanded: boolean) => void;
+}
+
+const BASELINE_YEARS = [2020, 2021, 2022, 2023, 2024];
+export const NDVI_ELIGIBILITY_THRESHOLD = 0.45;
+
+export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
+  lang,
+  activeShape,
+  selectedRegionLabel,
+  isNdviAnalyzing,
+  ndviResult,
+  ndviErrorMsg,
+  ndviParams,
+  onChangeNdviParams,
+  onRetryNdvi,
+  downloadingFormat,
+  onDownloadGeoTiff,
+  riskSummary,
+  onOpenRegionalReport,
+  onClear,
+  onMobileSheetExpandChange,
+}) => {
+  const t = translations[lang];
+  const [showNdviDetails, setShowNdviDetails] = useState(false);
+  const [isMobileExpanded, setIsMobileExpanded] = useState(false);
+  const touchStartYRef = useRef<number | null>(null);
+
+  const setExpanded = (next: boolean) => {
+    setIsMobileExpanded(next);
+    onMobileSheetExpandChange?.(next);
+  };
+
+  useEffect(() => {
+    setIsMobileExpanded(false);
+    onMobileSheetExpandChange?.(false);
+    return () => {
+      onMobileSheetExpandChange?.(false);
+    };
+  }, [activeShape?.id, selectedRegionLabel, onMobileSheetExpandChange]);
+
+  if (!activeShape && !selectedRegionLabel) {
+    return null;
+  }
+
+  const ndviOk = ndviResult?.status === 'ok';
+  const meanNdvi = ndviOk ? ndviResult.stats.mean : null;
+  const isVegetated = meanNdvi !== null && meanNdvi >= NDVI_ELIGIBILITY_THRESHOLD;
+  const isLowVegetation =
+    !isNdviAnalyzing &&
+    ((ndviResult?.status === 'ok' && ndviResult.stats.mean < NDVI_ELIGIBILITY_THRESHOLD) ||
+      ndviResult?.status === 'empty');
+
+  const renderTakeaway = (summary: UnifiedRiskSummary) => {
+    if (Math.round(summary.topRiskPct) >= 1) {
+      return lang === 'uz'
+        ? `Ushbu hududning ${Math.round(summary.topRiskPct)}% ${t.topRiskTakeawayPrefix}`
+        : `${Math.round(summary.topRiskPct)}% ${t.topRiskTakeawayPrefix}`;
+    }
+    if (Math.round(summary.highElevPct) >= 1) {
+      return lang === 'uz'
+        ? `Ushbu hududning ${Math.round(summary.highElevPct)}% ${t.elevatedTakeawayPrefix}`
+        : `${Math.round(summary.highElevPct)}% ${t.elevatedTakeawayPrefix}`;
+    }
+    return t.lowRiskTakeaway;
+  };
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length === 1) {
+      touchStartYRef.current = e.touches[0].clientY;
+    }
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (touchStartYRef.current === null || e.changedTouches.length === 0) return;
+    const dy = e.changedTouches[0].clientY - touchStartYRef.current;
+    touchStartYRef.current = null;
+    if (dy < -32) {
+      setExpanded(true);
+    } else if (dy > 32) {
+      setExpanded(false);
+    }
+  };
+
+  return (
+    <>
+      {isMobileExpanded && (
+        <div
+          aria-hidden="true"
+          onClick={() => setExpanded(false)}
+          className="md:hidden fixed inset-0 z-[490] bg-slate-900/35 backdrop-blur-[1px]"
+        />
+      )}
+      <aside
+        aria-label={t.drawnAnalysisTitle}
+        className={`fixed inset-x-0 bottom-0 z-[500] h-[80dvh] rounded-t-3xl border-t border-slate-200 bg-white shadow-[0_-10px_32px_rgba(15,23,42,0.16)] flex flex-col overflow-hidden transition-transform duration-200 ease-out md:static md:inset-auto md:z-auto md:h-auto md:w-[360px] lg:w-[390px] xl:w-[410px] shrink-0 md:rounded-md md:border md:shadow-none md:translate-y-0 md:max-h-[calc(72vh+56px)] ${
+          isMobileExpanded ? 'translate-y-0' : 'translate-y-[calc(100%-124px)]'
+        }`}
+      >
+        {/* Mobile Drag Handle + Peek Header (Desktop keeps clean static header) */}
+        <div
+          onTouchStart={handleTouchStart}
+          onTouchEnd={handleTouchEnd}
+          className="border-b border-slate-200 bg-slate-50/80 md:bg-slate-50/70 shrink-0 select-none"
+        >
+          <div className="md:hidden pt-2 pb-1 flex justify-center">
+            <span className="w-10 h-1 rounded-full bg-slate-300" />
+          </div>
+
+          <div className="px-4 pb-2 pt-0.5 md:py-3 flex items-start justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setExpanded(!isMobileExpanded)}
+              className="md:pointer-events-none min-w-0 flex-1 text-left"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <h2 className="text-sm font-bold text-slate-900 truncate">
+                  {activeShape ? t.drawnAnalysisTitle : selectedRegionLabel}
+                </h2>
+                {activeShape && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[10px] font-semibold text-emerald-800 whitespace-nowrap shrink-0">
+                    {isNdviAnalyzing ? (
+                      <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" />
+                    ) : (
+                      <Activity className="w-2.5 h-2.5 shrink-0" />
+                    )}
+                    {t.liveAnalysisBadge}
+                  </span>
+                )}
+              </div>
+              <div className="text-xs text-slate-600 mt-0.5 flex flex-wrap items-center gap-x-2">
+                {activeShape && (
+                  <span className="font-mono tabular-nums">
+                    {activeShape.areaHa.toFixed(1)} ha ({(activeShape.areaHa / 100).toFixed(2)} km²)
+                  </span>
+                )}
+                {activeShape && riskSummary && riskSummary.regionLabels.length > 0 && (
+                  <>
+                    <span className="text-slate-300">·</span>
+                    <span className="font-medium text-emerald-800 truncate">
+                      {riskSummary.regionLabels.join(', ')}
+                    </span>
+                  </>
+                )}
+              </div>
+            </button>
+
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setExpanded(!isMobileExpanded)}
+                aria-label={isMobileExpanded ? t.collapseSheet : t.tapForDetails}
+                className="md:hidden w-9 h-9 inline-flex items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+              >
+                {isMobileExpanded ? (
+                  <ChevronDown className="w-4 h-4" />
+                ) : (
+                  <ChevronUp className="w-4 h-4" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={onClear}
+                aria-label={activeShape ? t.clearShape : t.clear}
+                title={activeShape ? t.clearShape : t.clear}
+                className="w-9 h-9 md:w-auto md:h-auto md:p-1.5 inline-flex items-center justify-center rounded-full md:rounded border border-slate-200 bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-100 shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Mobile Peek KPI Strip (always visible when sheet is collapsed) */}
+          <button
+            type="button"
+            onClick={() => setExpanded(!isMobileExpanded)}
+            className="md:hidden w-full px-4 pb-3 pt-1 flex items-center justify-between gap-3 text-left"
+          >
+            {activeShape ? (
+              <div className="flex items-center gap-3 min-w-0 flex-1 text-xs">
+                <div className="min-w-0">
+                  <span className="text-[10px] text-slate-500 block">{t.meanNdvi}</span>
+                  {isNdviAnalyzing ? (
+                    <span className="inline-flex items-center gap-1 font-medium text-sky-800">
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                      ...
+                    </span>
+                  ) : meanNdvi !== null ? (
+                    <span className="font-mono font-bold tabular-nums text-slate-900">
+                      {meanNdvi.toFixed(2)}
+                    </span>
+                  ) : (
+                    <span className="text-slate-500">—</span>
+                  )}
+                </div>
+
+                <span className="h-6 w-px bg-slate-200 shrink-0" />
+
+                <div className="min-w-0 flex-1">
+                  <span className="text-[10px] text-slate-500 block">{t.overallRiskLevel}</span>
+                  {isNdviAnalyzing ? (
+                    <span className="text-slate-500 font-medium">...</span>
+                  ) : isLowVegetation ? (
+                    <span className="text-amber-700 font-semibold truncate block">
+                      NDVI &lt; 0.45
+                    </span>
+                  ) : riskSummary ? (
+                    <span className="inline-flex items-baseline gap-1.5 truncate">
+                      <span
+                        className="font-bold"
+                        style={{ color: TIER_COLORS[riskSummary.overallTier] }}
+                      >
+                        {riskSummary.overallTier} {t.riskWordSuffix}
+                      </span>
+                      {riskSummary.meanRisk !== undefined && (
+                        <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+                          {riskSummary.meanRisk.toFixed(3)}
+                        </span>
+                      )}
+                    </span>
+                  ) : (
+                    <span className="text-slate-500">—</span>
+                  )}
+                </div>
+              </div>
+            ) : riskSummary ? (
+              <div className="flex items-center gap-3 min-w-0 flex-1 text-xs">
+                <div>
+                  <span className="text-[10px] text-slate-500 block">{t.overallRiskLevel}</span>
+                  <span
+                    className="font-bold"
+                    style={{ color: TIER_COLORS[riskSummary.overallTier] }}
+                  >
+                    {riskSummary.overallTier} {t.riskWordSuffix}
+                  </span>
+                </div>
+                <span className="h-6 w-px bg-slate-200 shrink-0" />
+                <div>
+                  <span className="text-[10px] text-slate-500 block">{t.highElevatedArea}</span>
+                  <span className="font-mono font-bold tabular-nums text-slate-900">
+                    {riskSummary.highElevPct.toFixed(0)}%
+                  </span>
+                </div>
+              </div>
+            ) : null}
+
+            <span className="text-[11px] font-semibold text-sky-700 shrink-0">
+              {isMobileExpanded ? t.collapseSheet : t.tapForDetails}
+            </span>
+          </button>
+        </div>
+
+        {/* Sequential Scrollable Body */}
+        <div className="flex-1 overflow-y-auto p-4 pb-8 md:pb-4 space-y-4 text-xs">
+        {activeShape ? (
+          <>
+            {/* STEP 1: Current Vegetation Check (Sentinel-2 NDVI) */}
+            <section className="space-y-2.5 pb-4 border-b border-slate-200">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wide">
+                  {t.step1Title}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setShowNdviDetails((v) => !v)}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-700 hover:text-sky-900 whitespace-nowrap"
+                >
+                  <BarChart3 className="w-3.5 h-3.5" />
+                  {showNdviDetails ? t.hideNdviWindow : t.adjustNdviWindow}
+                  {showNdviDetails ? (
+                    <ChevronUp className="w-3 h-3" />
+                  ) : (
+                    <ChevronDown className="w-3 h-3" />
+                  )}
+                </button>
+              </div>
+
+              {isNdviAnalyzing ? (
+                <div className="flex items-center gap-2 text-sky-900 bg-sky-50 border border-sky-200 rounded px-3 py-2.5">
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  <span>{t.checkingNdviStatus}</span>
+                </div>
+              ) : ndviErrorMsg ? (
+                <div className="space-y-2">
+                  <div className="text-red-900 bg-red-50 border border-red-200 rounded px-3 py-2">
+                    {ndviErrorMsg}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onRetryNdvi}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-800 font-semibold hover:bg-slate-50"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    {t.retryNdviCheck}
+                  </button>
+                </div>
+              ) : ndviResult?.status === 'empty' ? (
+                <div className="space-y-2">
+                  <div className="text-amber-900 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+                    {ndviResult.message || t.noCloudFreeData}
+                  </div>
+                </div>
+              ) : ndviOk && meanNdvi !== null ? (
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-3 gap-2 font-mono tabular-nums">
+                    <div className="p-2.5 rounded bg-slate-50 border border-slate-200">
+                      <div className="font-sans text-[11px] text-slate-500">{t.meanNdvi}</div>
+                      <div
+                        className={`text-base font-bold mt-0.5 ${
+                          isVegetated ? 'text-emerald-700' : 'text-amber-700'
+                        }`}
+                      >
+                        {meanNdvi.toFixed(2)}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded bg-slate-50 border border-slate-200">
+                      <div className="font-sans text-[11px] text-slate-500">
+                        {t.min} – {t.max}
+                      </div>
+                      <div className="text-sm font-semibold text-slate-900 mt-1">
+                        {ndviResult.stats.min.toFixed(2)}–{ndviResult.stats.max.toFixed(2)}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded bg-slate-50 border border-slate-200">
+                      <div className="font-sans text-[11px] text-slate-500">{t.scenesUnit}</div>
+                      <div className="text-sm font-semibold text-slate-900 mt-1">
+                        {ndviResult.timeSeries.length}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div
+                    className={`flex items-start gap-2 rounded px-3 py-2 border ${
+                      isVegetated
+                        ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
+                        : 'bg-amber-50 border-amber-200 text-amber-950'
+                    }`}
+                  >
+                    {isVegetated ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    )}
+                    <span className="font-medium">
+                      {isVegetated ? t.eligibleVegetated : t.lowVegBlockedMsg}
+                    </span>
+                  </div>
+                </div>
+              ) : null}
+
+              {/* Expandable NDVI Settings, Charts & GeoTIFF Exports */}
+              {showNdviDetails && (
+                <div className="pt-2 space-y-3 border-t border-slate-100">
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="space-y-0.5">
+                      <span className="block text-[10px] font-medium text-slate-600">
+                        {t.startDate}
+                      </span>
+                      <input
+                        type="date"
+                        value={ndviParams.startDate}
+                        onChange={(e) =>
+                          onChangeNdviParams({ ...ndviParams, startDate: e.target.value })
+                        }
+                        className="w-full px-2 py-1 text-[11px] font-mono border border-slate-300 rounded bg-white text-slate-900"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <span className="block text-[10px] font-medium text-slate-600">
+                        {t.endDate}
+                      </span>
+                      <input
+                        type="date"
+                        value={ndviParams.endDate}
+                        onChange={(e) =>
+                          onChangeNdviParams({ ...ndviParams, endDate: e.target.value })
+                        }
+                        className="w-full px-2 py-1 text-[11px] font-mono border border-slate-300 rounded bg-white text-slate-900"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <span className="block text-[10px] font-medium text-slate-600">
+                        {t.maxCloud} ({ndviParams.maxCloud}%)
+                      </span>
+                      <input
+                        type="range"
+                        min={5}
+                        max={80}
+                        step={5}
+                        value={ndviParams.maxCloud}
+                        onChange={(e) =>
+                          onChangeNdviParams({ ...ndviParams, maxCloud: Number(e.target.value) })
+                        }
+                        className="w-full accent-emerald-700 cursor-pointer mt-1"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <span className="block text-[10px] font-medium text-slate-600">
+                        {t.baselineYear}
+                      </span>
+                      <select
+                        value={ndviParams.baselineYear ?? ''}
+                        onChange={(e) =>
+                          onChangeNdviParams({
+                            ...ndviParams,
+                            baselineYear: e.target.value ? Number(e.target.value) : null,
+                          })
+                        }
+                        className="w-full px-2 py-1 text-[11px] font-mono border border-slate-300 rounded bg-white text-slate-900"
+                      >
+                        <option value="">{t.noBaseline}</option>
+                        {BASELINE_YEARS.map((yr) => (
+                          <option key={yr} value={yr}>
+                            {yr}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+
+                  {ndviOk && (
+                    <>
+                      <NdviClassBarChart classes={ndviResult.classes} lang={lang} />
+                      <NdviTimeSeriesChart points={ndviResult.timeSeries} lang={lang} />
+                      <div className="grid grid-cols-2 gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => onDownloadGeoTiff('ndvi')}
+                          disabled={downloadingFormat !== null}
+                          className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded border border-slate-200 bg-white hover:bg-slate-50 text-sky-700 font-semibold text-[11px] disabled:opacity-50"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          {t.ndviShortTiff}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDownloadGeoTiff('s2')}
+                          disabled={downloadingFormat !== null}
+                          className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded border border-slate-200 bg-white hover:bg-slate-50 text-sky-700 font-semibold text-[11px] disabled:opacity-50"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          {t.s2ShortTiff}
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </section>
+
+            {/* STEP 2: Gated 2025->2030 Loss Risk Forecast */}
+            <section className="space-y-2.5">
+              <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wide">
+                {t.step2Title}
+              </h3>
+
+              {isNdviAnalyzing ? (
+                <div className="p-3 rounded bg-slate-50 border border-slate-200 text-slate-500">
+                  {t.waitingForNdvi}
+                </div>
+              ) : isLowVegetation ? (
+                <div className="p-3 rounded bg-slate-50 border border-slate-200 flex items-start gap-2 text-slate-700">
+                  <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span>{t.lowVegBlockedMsg}</span>
+                </div>
+              ) : !isVegetated ? (
+                <div className="p-3 rounded bg-slate-50 border border-slate-200 text-slate-600">
+                  {t.ndviErrorGateMsg}
+                </div>
+              ) : !riskSummary ? (
+                <div className="p-3 rounded bg-slate-50 border border-slate-200 flex items-start gap-2 text-slate-700">
+                  <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span>{t.lowVegBlockedMsg}</span>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div className="text-[11px] font-medium text-slate-600">
+                    {riskSummary.source === 'atlas'
+                      ? t.atlasSourceBadge
+                      : t.clientMlSourceBadge}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="p-3 rounded bg-slate-50 border border-slate-200">
+                      <div className="text-[11px] text-slate-500">{t.overallRiskLevel}</div>
+                      <div
+                        className="text-lg font-bold mt-0.5"
+                        style={{ color: TIER_COLORS[riskSummary.overallTier] }}
+                      >
+                        {riskSummary.overallTier} {t.riskWordSuffix}
+                      </div>
+                      {riskSummary.meanRisk !== undefined && (
+                        <div className="text-[10px] font-mono tabular-nums text-slate-400 mt-0.5">
+                          {riskSummary.meanRisk.toFixed(3)}
+                          {riskSummary.scoredPixels !== undefined
+                            ? ` · ${riskSummary.scoredPixels.toLocaleString()} px`
+                            : ''}
+                        </div>
+                      )}
+                    </div>
+                    <div className="p-3 rounded bg-slate-50 border border-slate-200">
+                      <div className="text-[11px] text-slate-500">{t.highElevatedArea}</div>
+                      <div className="text-lg font-bold font-mono tabular-nums text-slate-900 mt-0.5">
+                        {riskSummary.highElevPct.toFixed(0)}%
+                      </div>
+                    </div>
+                  </div>
+
+                  {riskSummary.source === 'client-ml' && riskSummary.tierCounts && (
+                    <div className="grid grid-cols-2 gap-1.5 font-mono tabular-nums text-[11px]">
+                      {(['High', 'Elevated', 'Medium', 'Low'] as const).map((tier) => (
+                        <div
+                          key={tier}
+                          className="px-2.5 py-1.5 rounded border border-slate-200 bg-white flex items-center justify-between"
+                        >
+                          <span className="font-sans font-medium text-slate-700 flex items-center gap-1.5">
+                            <span
+                              className="w-2.5 h-2.5 rounded-xs shrink-0"
+                              style={{ backgroundColor: TIER_COLORS[tier] }}
+                            />
+                            {tier}
+                          </span>
+                          <span className="font-semibold text-slate-900">
+                            {riskSummary.tierCounts![tier].toLocaleString()}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <p className="p-3 rounded bg-slate-50 border border-slate-200 text-slate-800 font-medium leading-relaxed">
+                    {renderTakeaway(riskSummary)}
+                  </p>
+
+                  {riskSummary.multiRegion && (
+                    <div className="text-[11px] text-amber-800">{t.multiRegionWarning}</div>
+                  )}
+
+                  {riskSummary.hasRegionOverlap && (
+                    <button
+                      type="button"
+                      onClick={onOpenRegionalReport}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded border border-slate-300 bg-white text-slate-900 font-semibold hover:bg-slate-50"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-slate-600" />
+                      {t.viewRegionalReport}
+                    </button>
+                  )}
+                </div>
+              )}
+            </section>
+          </>
+        ) : riskSummary && riskSummary.hasRegionOverlap ? (
+          /* Region Dropdown Selected (without custom polygon drawn yet) */
+          <section className="space-y-3">
+            <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wide">
+              {t.step2Title}
+            </h3>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="p-3 rounded bg-slate-50 border border-slate-200">
+                <div className="text-[11px] text-slate-500">{t.overallRiskLevel}</div>
+                <div
+                  className="text-lg font-bold mt-0.5"
+                  style={{ color: TIER_COLORS[riskSummary.overallTier] }}
+                >
+                  {riskSummary.overallTier} {t.riskWordSuffix}
+                </div>
+              </div>
+              <div className="p-3 rounded bg-slate-50 border border-slate-200">
+                <div className="text-[11px] text-slate-500">{t.highElevatedArea}</div>
+                <div className="text-lg font-bold font-mono tabular-nums text-slate-900 mt-0.5">
+                  {riskSummary.highElevPct.toFixed(0)}%
+                </div>
+              </div>
+            </div>
+
+            <p className="p-3 rounded bg-slate-50 border border-slate-200 text-slate-800 font-medium leading-relaxed">
+              {renderTakeaway(riskSummary)}
+            </p>
+
+            <div className="p-3 rounded bg-sky-50/70 border border-sky-200 text-sky-950 leading-relaxed">
+              {t.drawTipInsideRegion}
+            </div>
+
+            <button
+              type="button"
+              onClick={onOpenRegionalReport}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded border border-slate-300 bg-white text-slate-900 font-semibold hover:bg-slate-50"
+            >
+              <FileText className="w-3.5 h-3.5 text-slate-600" />
+              {t.viewRegionalReport}
+            </button>
+          </section>
+        ) : null}
+      </div>
+    </aside>
+    </>
+  );
+};

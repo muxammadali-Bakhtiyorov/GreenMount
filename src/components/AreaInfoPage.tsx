@@ -21,9 +21,12 @@ import {
   VALIDATION_METRICS,
 } from '../lib/risk2030Data';
 import {
+  buildClientMlRiskImage,
   buildTerritorialHotspotImage,
   buildTerritorialRiskImage,
 } from '../lib/territorialOverlay';
+import type { ClientMlRiskResult } from '../lib/mlModel2030';
+import { NDVI_ELIGIBILITY_THRESHOLD } from './UnifiedAnalysisPanel';
 import type {
   ChoroplethCellFeature,
   DrawnShape,
@@ -61,6 +64,7 @@ interface AreaInfoPageProps {
   // Drafted custom ROI props
   activeShape: DrawnShape | null;
   shapeAnalysis?: ShapeRiskAnalysis | null;
+  clientMlResult?: ClientMlRiskResult | null;
   ndviResult: NdviAnalyzeResult | null;
   isNdviAnalyzing: boolean;
   riskRecords: PredictionRecord[];
@@ -108,6 +112,7 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
   onOpenMethodology,
   activeShape,
   shapeAnalysis = null,
+  clientMlResult = null,
   ndviResult,
   isNdviAnalyzing,
   riskRecords,
@@ -170,7 +175,7 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
     const territorialImg = buildTerritorialRiskImage(regionCells, 'cell_tier');
     if (territorialImg) {
       L.imageOverlay(territorialImg.dataUrl, territorialImg.bounds, {
-        opacity: 0.84,
+        opacity: 1.0,
         interactive: false,
         className: 'risk-area-overlay',
       }).addTo(map);
@@ -286,7 +291,9 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
       { maxZoom: 18 }
     ).addTo(map);
 
-    if (shapeAnalysis && shapeAnalysis.cells.length > 0) {
+    const isVegEligible =
+      ndviResult?.status === 'ok' && ndviResult.stats.mean >= NDVI_ELIGIBILITY_THRESHOLD;
+    if (isVegEligible && shapeAnalysis && shapeAnalysis.cells.length > 0) {
       const roiRiskImg = buildTerritorialRiskImage(shapeAnalysis.cells, 'cell_tier', activeShape);
       if (roiRiskImg) {
         L.imageOverlay(roiRiskImg.dataUrl, roiRiskImg.bounds, {
@@ -304,6 +311,15 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
             className: 'risk-area-overlay',
           }).addTo(map);
         }
+      }
+    } else if (isVegEligible && clientMlResult) {
+      const clientImg = buildClientMlRiskImage(clientMlResult, 'cell_tier', activeShape);
+      if (clientImg) {
+        L.imageOverlay(clientImg.dataUrl, clientImg.bounds, {
+          opacity: 0.78,
+          interactive: false,
+          className: 'risk-area-overlay',
+        }).addTo(map);
       }
     }
 
@@ -324,7 +340,7 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
       map.remove();
       miniMapRef.current = null;
     };
-  }, [activeShape, shapeAnalysis]);
+  }, [activeShape, shapeAnalysis, clientMlResult, ndviResult]);
 
   const handleCopyGeoJson = async () => {
     if (!shapeGeoJson) return;
@@ -925,7 +941,7 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
             )}
           </section>
 
-          {/* Section 3: 2025->2030 ML Risk Analysis for Drawn Selection */}
+          {/* Section 3: Gated 2025->2030 ML Risk Analysis for Drawn Selection */}
           <section className="bg-white border border-slate-200 rounded-md p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
               <div>
@@ -936,24 +952,41 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                   Within-region 2025→2030 vegetation loss risk rankings inside this drawn polygon (NDVI drop ≥ 0.20; NOT a probability).
                 </p>
               </div>
-              {(!shapeAnalysis || shapeAnalysis.cellCount === 0) && (
-                <button
-                  type="button"
-                  onClick={onRunRiskForShape}
-                  disabled={isRiskPredicting}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded border border-slate-300 bg-white text-slate-900 hover:bg-slate-50 disabled:opacity-50"
-                >
-                  {isRiskPredicting ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Play className="w-3.5 h-3.5" />
-                  )}
-                  {riskStats ? t.refreshRisk : t.predictRisk}
-                </button>
-              )}
+              {ndviResult?.status === 'ok' &&
+                ndviResult.stats.mean >= NDVI_ELIGIBILITY_THRESHOLD &&
+                (!shapeAnalysis || shapeAnalysis.cellCount === 0) &&
+                !clientMlResult && (
+                  <button
+                    type="button"
+                    onClick={onRunRiskForShape}
+                    disabled={isRiskPredicting}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded border border-slate-300 bg-white text-slate-900 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    {isRiskPredicting ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Play className="w-3.5 h-3.5" />
+                    )}
+                    {riskStats ? t.refreshRisk : t.predictRisk}
+                  </button>
+                )}
             </div>
 
-            {shapeAnalysis && shapeAnalysis.cellCount > 0 ? (
+            {isNdviAnalyzing ? (
+              <div className="p-3 rounded bg-slate-50 border border-slate-200 text-xs text-slate-600 flex items-center gap-2">
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                <span>{t.waitingForNdvi}</span>
+              </div>
+            ) : ndviResult?.status === 'empty' ||
+              (ndviResult?.status === 'ok' && ndviResult.stats.mean < NDVI_ELIGIBILITY_THRESHOLD) ? (
+              <div className="p-3 rounded bg-amber-50 border border-amber-200 text-xs text-amber-950 font-medium">
+                {t.lowVegBlockedMsg}
+              </div>
+            ) : ndviResult?.status !== 'ok' ? (
+              <div className="p-3 rounded bg-slate-50 border border-slate-200 text-xs text-slate-600">
+                {t.ndviErrorGateMsg}
+              </div>
+            ) : shapeAnalysis && shapeAnalysis.cellCount > 0 ? (
               <div className="space-y-4">
                 {shapeAnalysis.regions.length > 1 && (
                   <div className="p-2.5 rounded bg-amber-50 border border-amber-200 text-xs text-amber-900">
@@ -1029,6 +1062,58 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                   )}
                 </div>
               </div>
+            ) : clientMlResult ? (
+              <div className="space-y-4">
+                <div className="text-xs text-slate-600">{t.clientMlSourceBadge}</div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs font-mono tabular-nums">
+                  <div className="p-3 rounded bg-slate-50 border border-slate-200">
+                    <div className="text-slate-500 font-sans">{t.overallRiskLevel}</div>
+                    <div
+                      className="text-base font-bold mt-0.5"
+                      style={{ color: TIER_COLORS[clientMlResult.overallTier] }}
+                    >
+                      {clientMlResult.overallTier}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded bg-slate-50 border border-slate-200">
+                    <div className="text-slate-500 font-sans">{t.meanMlScoreLabel}</div>
+                    <div className="text-base font-bold text-slate-900 mt-0.5">
+                      {clientMlResult.meanRisk.toFixed(3)}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded bg-slate-50 border border-slate-200">
+                    <div className="text-slate-500 font-sans">Max ML Risk Score</div>
+                    <div className="text-base font-bold text-slate-900 mt-0.5">
+                      {clientMlResult.maxRisk.toFixed(3)}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded bg-slate-50 border border-slate-200">
+                    <div className="text-slate-500 font-sans">{t.scoredPixelsLabel}</div>
+                    <div className="text-base font-bold text-slate-900 mt-0.5">
+                      {clientMlResult.scoredPixels.toLocaleString()}
+                    </div>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
+                  {(['High', 'Elevated', 'Medium', 'Low'] as const).map((tier) => (
+                    <div
+                      key={tier}
+                      className="px-3 py-2 rounded border border-slate-200 bg-white flex items-center justify-between"
+                    >
+                      <span className="font-sans font-semibold flex items-center gap-2 text-slate-800">
+                        <span
+                          className="w-2.5 h-2.5 rounded-xs shrink-0"
+                          style={{ backgroundColor: TIER_COLORS[tier] }}
+                        />
+                        {tier}
+                      </span>
+                      <span className="font-bold text-slate-900">
+                        {clientMlResult.tierCounts[tier].toLocaleString()} px
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
             ) : riskStats ? (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs font-mono tabular-nums">
                 <div className="p-3 rounded bg-slate-50 border border-slate-200">
@@ -1059,7 +1144,7 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
             ) : riskSummary?.status === 'empty' ? (
               <div className="text-xs text-slate-600">{t.noVegRiskEmpty}</div>
             ) : (
-              <div className="text-xs text-slate-600">{t.outsideStudyRegions}</div>
+              <div className="text-xs text-slate-600">{t.lowVegBlockedMsg}</div>
             )}
           </section>
         </div>

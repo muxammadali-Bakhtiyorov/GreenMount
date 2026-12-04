@@ -30,9 +30,12 @@ import {
   TIER_COLORS,
 } from '../lib/risk2030Data';
 import {
+  buildClientMlRiskImage,
   buildTerritorialHotspotImage,
   buildTerritorialRiskImage,
 } from '../lib/territorialOverlay';
+import { isPointInUzbekistan } from '../lib/uzBoundary';
+import type { ClientMlRiskResult } from '../lib/mlModel2030';
 import type {
   ChoroplethCellFeature,
   DrawnShape,
@@ -72,15 +75,18 @@ function ndviToRgba(v: number): [number, number, number, number] {
 
 interface InteractiveMapProps {
   lang?: Language;
-  mode: AppMode;
-  // 2025->2030 Risk Atlas layers (clean by default; territorial overlays on ROI/region)
+  mode?: AppMode;
+  // 2025->2030 Risk Atlas layers (clean by default; territorial overlays on gated ROI/region)
   gridCells1Km: RiskGridCell1Km[];
   highRiskPixels: HighRiskPixel[];
   shapeAnalysis?: ShapeRiskAnalysis | null;
+  clientMlResult?: ClientMlRiskResult | null;
   selectedRegion: RegionId | 'all';
   onSelectRegion: (region: RegionId | 'all') => void;
   gridMetric: GridColorMetric;
   onChangeGridMetric: (metric: GridColorMetric) => void;
+  hasMobileSheet?: boolean;
+  isMobileSheetExpanded?: boolean;
   showGridLayer: boolean;
   onToggleGridLayer: (next: boolean) => void;
   showHighRiskLayer: boolean;
@@ -95,6 +101,7 @@ interface InteractiveMapProps {
   records: PredictionRecord[];
   cells: ChoroplethCellFeature[];
   ndviResult?: NdviAnalyzeResult | null;
+  isNdviAnalyzing?: boolean;
   activeShape: DrawnShape | null;
   guardrail: GuardrailEvaluation | null;
   showMlLayer: boolean;
@@ -181,10 +188,13 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   gridCells1Km,
   highRiskPixels,
   shapeAnalysis = null,
+  clientMlResult = null,
   selectedRegion,
   onSelectRegion,
   gridMetric,
   onChangeGridMetric,
+  hasMobileSheet = false,
+  isMobileSheetExpanded = false,
   showGridLayer,
   onToggleGridLayer,
   showHighRiskLayer,
@@ -198,6 +208,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   records,
   cells,
   ndviResult = null,
+  isNdviAnalyzing = false,
   activeShape,
   guardrail,
   showMlLayer,
@@ -248,7 +259,9 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     setLocalShowUzBoundary(next);
     onToggleUzBoundary?.(next);
   };
-  const [mlLayerOpacity, setMlLayerOpacity] = useState<number>(0.78);
+  const [mlLayerOpacity, setMlLayerOpacity] = useState<number>(1.0);
+  const [mobileLayersOpen, setMobileLayersOpen] = useState<boolean>(false);
+  const mobileLayersRef = useRef<HTMLDivElement | null>(null);
   const [drawMode, setDrawModeState] = useState<DrawMode>('none');
   const setDrawMode = (next: DrawMode) => {
     setDrawModeState(next);
@@ -301,29 +314,31 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   const lastFocusTriggerRef = useRef<number>(0);
 
   // Active territorial cells & hotspots:
-  // If user drew a polygon/box, scope strictly to the drawn ROI.
+  // If user drew a polygon/box, scope strictly to the gated shapeAnalysis (empty if NDVI < 0.30).
   // Else if a specific region is selected AND layer is toggled on, scope to that region.
   // Else (clean default map), keep empty unless user explicitly toggled layer ON for all regions.
   const activeGridCells = useMemo(() => {
-    if (activeShape && shapeAnalysis) {
-      return shapeAnalysis.cells;
-    }
     if (!showGridLayer) return [];
-    if (selectedRegion !== 'all') {
-      return gridCells1Km.filter((c) => c.region === selectedRegion);
-    }
-    return gridCells1Km;
+    const base = activeShape
+      ? shapeAnalysis
+        ? shapeAnalysis.cells
+        : []
+      : selectedRegion !== 'all'
+        ? gridCells1Km.filter((c) => c.region === selectedRegion)
+        : gridCells1Km;
+    return base.filter((c) => isPointInUzbekistan(c.cell_lon, c.cell_lat));
   }, [activeShape, shapeAnalysis, showGridLayer, selectedRegion, gridCells1Km]);
 
   const activeHotspotPixels = useMemo(() => {
     if (!showHighRiskLayer) return [];
-    if (activeShape && shapeAnalysis) {
-      return shapeAnalysis.highRiskPixels;
-    }
-    if (selectedRegion !== 'all') {
-      return highRiskPixels.filter((p) => p.region === selectedRegion);
-    }
-    return highRiskPixels;
+    const base = activeShape
+      ? shapeAnalysis
+        ? shapeAnalysis.highRiskPixels
+        : []
+      : selectedRegion !== 'all'
+        ? highRiskPixels.filter((p) => p.region === selectedRegion)
+        : highRiskPixels;
+    return base.filter((p) => isPointInUzbekistan(p.lon, p.lat));
   }, [showHighRiskLayer, activeShape, shapeAnalysis, selectedRegion, highRiskPixels]);
 
   const activeGridCellsRef = useRef<RiskGridCell1Km[]>(activeGridCells);
@@ -331,10 +346,9 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   const activeHotspotsRef = useRef<HighRiskPixel[]>(activeHotspotPixels);
   activeHotspotsRef.current = activeHotspotPixels;
   const showTerritorialGridRef = useRef<boolean>(false);
-  showTerritorialGridRef.current =
-    mode === 'risk' && ((Boolean(activeShape) && showGridLayer) || (showGridLayer && activeGridCells.length > 0));
+  showTerritorialGridRef.current = showGridLayer && activeGridCells.length > 0;
   const showTerritorialHotspotsRef = useRef<boolean>(false);
-  showTerritorialHotspotsRef.current = mode === 'risk' && showHighRiskLayer && activeHotspotPixels.length > 0;
+  showTerritorialHotspotsRef.current = showHighRiskLayer && activeHotspotPixels.length > 0;
 
   const emitShape = (kind: 'box' | 'polygon', vertices: LatLngPoint[]) => {
     if (vertices.length < 3) return;
@@ -679,6 +693,17 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   }, []);
 
   useEffect(() => {
+    if (!mobileLayersOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (mobileLayersRef.current && !mobileLayersRef.current.contains(e.target as Node)) {
+        setMobileLayersOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [mobileLayersOpen]);
+
+  useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
     if (drawMode !== 'none') {
@@ -777,7 +802,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     }).addTo(group);
   }, [showUzBoundary, basemap]);
 
-  // Render Smooth Territorial 2025->2030 Risk Layer (NO dots, NO grid squares)
+  // Render Smooth Territorial 2025->2030 Risk Layer (Atlas 1 km or Client-Side ML Raster)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -787,16 +812,69 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       territorialRiskOverlayRef.current = null;
     }
 
-    const shouldRender =
-      mode === 'risk' &&
-      showGridLayer &&
-      activeGridCells.length > 0 &&
-      (Boolean(activeShape) || selectedRegion !== 'all' || showGridLayer);
+    const hasAtlasCells = showGridLayer && activeGridCells.length > 0;
+    const hasClientRaster = Boolean(
+      showGridLayer && activeShape && activeGridCells.length === 0 && clientMlResult
+    );
 
-    if (!shouldRender) return;
+    if (!hasAtlasCells && !hasClientRaster) return;
+
+    const activeMetric: GridColorMetric = gridMetric === 'max_risk' ? 'max_risk' : 'cell_tier';
+
+    if (hasClientRaster && clientMlResult) {
+      const img = buildClientMlRiskImage(clientMlResult, activeMetric, activeShape);
+      if (img) {
+        const overlay = L.imageOverlay(img.dataUrl, img.bounds, {
+          opacity: mlLayerOpacity,
+          interactive: false,
+          className: 'risk-area-overlay',
+        }).addTo(map);
+        territorialRiskOverlayRef.current = overlay;
+      }
+      return;
+    }
 
     // If all 6 regions are toggled on simultaneously, render each region cleanly as its own territory overlay
     // or if scoped to drawn ROI / single region, render a single tight territorial image.
+    if (activeMetric === 'max_risk') {
+      const hotspotPixelsSource = activeShape
+        ? shapeAnalysis?.highRiskPixels ?? []
+        : selectedRegion !== 'all'
+          ? highRiskPixels.filter((p) => p.region === selectedRegion)
+          : highRiskPixels;
+
+      if (hotspotPixelsSource.length === 0) return;
+
+      const hotspotGroups: HighRiskPixel[][] =
+        !activeShape && selectedRegion === 'all'
+          ? REGION_ORDER.map((r) => hotspotPixelsSource.filter((p) => p.region === r)).filter(
+              (arr) => arr.length > 0
+            )
+          : [hotspotPixelsSource];
+
+      const hotspotLayerGroup = L.layerGroup();
+      for (const pxGroup of hotspotGroups) {
+        const img = buildTerritorialHotspotImage(pxGroup, activeShape);
+        if (img) {
+          L.imageOverlay(img.dataUrl, img.bounds, {
+            opacity: Math.min(1, mlLayerOpacity + 0.12),
+            interactive: false,
+            className: 'risk-area-overlay',
+          }).addTo(hotspotLayerGroup);
+        }
+      }
+
+      const firstHotspot = hotspotLayerGroup.getLayers()[0] as L.ImageOverlay | undefined;
+      if (hotspotGroups.length === 1 && firstHotspot) {
+        firstHotspot.addTo(map);
+        territorialRiskOverlayRef.current = firstHotspot;
+      } else if (hotspotGroups.length > 1) {
+        const fg = L.layerGroup(hotspotLayerGroup.getLayers()).addTo(map);
+        territorialRiskOverlayRef.current = fg as unknown as L.ImageOverlay;
+      }
+      return;
+    }
+
     const groupsToRender: RiskGridCell1Km[][] =
       !activeShape && selectedRegion === 'all'
         ? REGION_ORDER.map((r) => activeGridCells.filter((c) => c.region === r)).filter(
@@ -806,7 +884,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
 
     const layerGroup = L.layerGroup();
     for (const cellsGroup of groupsToRender) {
-      const img = buildTerritorialRiskImage(cellsGroup, gridMetric, activeShape);
+      const img = buildTerritorialRiskImage(cellsGroup, 'cell_tier', activeShape);
       if (img) {
         L.imageOverlay(img.dataUrl, img.bounds, {
           opacity: mlLayerOpacity,
@@ -821,11 +899,20 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       combined.addTo(map);
       territorialRiskOverlayRef.current = combined;
     } else if (groupsToRender.length > 1) {
-      // Store a lightweight ImageOverlay wrapper or group
       const fg = L.layerGroup(layerGroup.getLayers()).addTo(map);
       territorialRiskOverlayRef.current = fg as unknown as L.ImageOverlay;
     }
-  }, [mode, showGridLayer, activeGridCells, gridMetric, activeShape, selectedRegion, mlLayerOpacity]);
+  }, [
+    showGridLayer,
+    activeGridCells,
+    clientMlResult,
+    gridMetric,
+    activeShape,
+    selectedRegion,
+    mlLayerOpacity,
+    highRiskPixels,
+    shapeAnalysis?.highRiskPixels,
+  ]);
 
   // Render Smooth Territorial High-Tier Hotspot Zones (NO individual dots!)
   useEffect(() => {
@@ -837,7 +924,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       territorialHotspotOverlayRef.current = null;
     }
 
-    if (mode !== 'risk' || !showHighRiskLayer || activeHotspotPixels.length === 0) return;
+    if (!showHighRiskLayer || activeHotspotPixels.length === 0) return;
 
     const groupsToRender: HighRiskPixel[][] =
       !activeShape && selectedRegion === 'all'
@@ -864,7 +951,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       const fg = L.layerGroup(overlays).addTo(map);
       territorialHotspotOverlayRef.current = fg as unknown as L.ImageOverlay;
     }
-  }, [mode, showHighRiskLayer, activeHotspotPixels, activeShape, selectedRegion, mlLayerOpacity]);
+  }, [showHighRiskLayer, activeHotspotPixels, activeShape, selectedRegion, mlLayerOpacity]);
 
   useEffect(() => {
     if (externalDrawMode !== undefined && externalDrawMode !== drawModeRef.current) {
@@ -1026,7 +1113,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       cellsLayerRef.current = null;
     }
 
-    if (mode !== 'risk' || !showMlLayer || cells.length === 0) return;
+    if (!showMlLayer || cells.length === 0) return;
 
     const geojsonLayer = L.geoJSON(
       {
@@ -1074,9 +1161,9 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     ).addTo(map);
 
     cellsLayerRef.current = geojsonLayer;
-  }, [mode, cells, showMlLayer, mlLayerOpacity]);
+  }, [cells, showMlLayer, mlLayerOpacity]);
 
-  // Render Live NDVI & Decline Raster Overlays ONLY when mode === 'ndvi'
+  // Render Live NDVI & Decline Raster Overlays whenever ndviResult is present & showNdviLayer is ON
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -1090,7 +1177,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       declineOverlayRef.current = null;
     }
 
-    if (mode !== 'ndvi' || !ndviResult || ndviResult.status !== 'ok') return;
+    if (!ndviResult || ndviResult.status !== 'ok') return;
 
     const { width, height, bbox, ndvi, diff } = ndviResult.raster;
     if (width <= 0 || height <= 0 || ndvi.length === 0) return;
@@ -1128,7 +1215,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       }
     }
 
-    if (showDeclineLayer && diff && diff.length === width * height) {
+    if (showDeclineLayer && showNdviLayer && diff && diff.length === width * height) {
       const dCanvas = document.createElement('canvas');
       dCanvas.width = width;
       dCanvas.height = height;
@@ -1158,7 +1245,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
         }
       }
     }
-  }, [mode, ndviResult, showNdviLayer, showDeclineLayer]);
+  }, [ndviResult, showNdviLayer, showDeclineLayer]);
 
   const finishPolygon = () => {
     const verts = deduplicateVertices(draftPoints);
@@ -1195,31 +1282,41 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     return null;
   })();
 
+  const hasNdviForShape = ndviResult?.status === 'ok';
+  const hasRiskForShape = Boolean((shapeAnalysis && shapeAnalysis.cells.length > 0) || clientMlResult);
+  const shapeOverlayMode: 'ndvi' | 'risk' | 'none' =
+    showGridLayer && hasRiskForShape
+      ? 'risk'
+      : showNdviLayer && hasNdviForShape
+        ? 'ndvi'
+        : 'none';
   const hasVisibleTerritory =
-    mode === 'risk' &&
-    ((showGridLayer && activeGridCells.length > 0) ||
-      (showHighRiskLayer && activeHotspotPixels.length > 0));
+    (showGridLayer &&
+      (activeGridCells.length > 0 || Boolean(activeShape && clientMlResult))) ||
+    (showHighRiskLayer && activeHotspotPixels.length > 0);
+  const hasVisibleNdvi = Boolean(hasNdviForShape && showNdviLayer);
+
+  const activeRiskMetric: 'cell_tier' | 'max_risk' =
+    gridMetric === 'max_risk' ? 'max_risk' : 'cell_tier';
 
   return (
-    <div className="relative flex flex-col bg-white border border-slate-200 rounded-md overflow-hidden">
-      {/* Compact Map Control Bar */}
-      <div className="relative z-20 flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-white border-b border-slate-200">
+    <div className="relative flex flex-col bg-white border-0 rounded-none md:border md:border-slate-200 md:rounded-md overflow-hidden">
+      {/* Desktop Map Control Bar (hidden on mobile < 768px in favor of floating map controls) */}
+      <div className="hidden md:flex relative z-20 flex-wrap items-center justify-between gap-2 px-3 py-2 bg-white border-b border-slate-200">
         <div className="flex flex-wrap items-center gap-1.5">
-          {mode === 'risk' && (
-            <select
-              aria-label="Filter study region"
-              value={selectedRegion}
-              onChange={(e) => onSelectRegion(e.target.value as RegionId | 'all')}
-              className="px-2.5 py-1.5 text-xs font-semibold rounded border border-slate-300 bg-slate-50 text-slate-900 hover:bg-slate-100 whitespace-nowrap shrink-0"
-            >
-              <option value="all">{t.allRegions} (Clean Map)</option>
-              {REGION_ORDER.map((r) => (
-                <option key={r} value={r}>
-                  {lang === 'uz' ? REGION_META[r].labelUz : REGION_META[r].label}
-                </option>
-              ))}
-            </select>
-          )}
+          <select
+            aria-label="Filter study region"
+            value={selectedRegion}
+            onChange={(e) => onSelectRegion(e.target.value as RegionId | 'all')}
+            className="px-2.5 py-1.5 text-xs font-semibold rounded border border-slate-300 bg-slate-50 text-slate-900 hover:bg-slate-100 whitespace-nowrap shrink-0"
+          >
+            <option value="all">{t.allRegions}</option>
+            {REGION_ORDER.map((r) => (
+              <option key={r} value={r}>
+                {lang === 'uz' ? REGION_META[r].labelUz : REGION_META[r].label}
+              </option>
+            ))}
+          </select>
 
           <button
             type="button"
@@ -1333,7 +1430,98 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
             {t.uzBorder}
           </label>
 
-          {mode === 'risk' ? (
+          {activeShape ? (
+            <div className="inline-flex flex-wrap items-center gap-2">
+              <div
+                role="group"
+                aria-label="Map overlay mode"
+                className="inline-flex rounded border border-slate-300 overflow-hidden text-xs bg-white"
+              >
+                <button
+                  type="button"
+                  disabled={!hasNdviForShape}
+                  onClick={() => {
+                    onToggleNdviLayer?.(true);
+                    onToggleGridLayer(false);
+                    onToggleHighRiskLayer(false);
+                  }}
+                  className={`px-2.5 py-1 font-medium transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
+                    shapeOverlayMode === 'ndvi'
+                      ? 'bg-emerald-700 text-white'
+                      : 'text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {t.overlayCurrentNdvi}
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasRiskForShape}
+                  title={
+                    !hasRiskForShape && ndviResult?.status === 'ok' && ndviResult.stats.mean < 0.45
+                      ? t.lowVegBlockedMsg
+                      : undefined
+                  }
+                  onClick={() => {
+                    onToggleNdviLayer?.(false);
+                    onToggleGridLayer(true);
+                    onToggleHighRiskLayer(false);
+                  }}
+                  className={`px-2.5 py-1 font-medium transition-colors whitespace-nowrap border-l border-slate-200 disabled:opacity-45 disabled:cursor-not-allowed ${
+                    shapeOverlayMode === 'risk'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {t.overlayRisk2030}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToggleNdviLayer?.(false);
+                    onToggleGridLayer(false);
+                    onToggleHighRiskLayer(false);
+                  }}
+                  className={`px-2.5 py-1 font-medium transition-colors whitespace-nowrap border-l border-slate-200 ${
+                    shapeOverlayMode === 'none'
+                      ? 'bg-slate-800 text-white'
+                      : 'text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {t.overlayHide}
+                </button>
+              </div>
+
+              {shapeOverlayMode === 'risk' && (
+                <div
+                  role="group"
+                  aria-label="Risk view mode"
+                  className="inline-flex rounded border border-slate-300 overflow-hidden text-[11px] bg-white"
+                >
+                  {(
+                    [
+                      ['cell_tier', t.overallRiskToggle],
+                      ['max_risk', t.worstCaseHotspotsToggle],
+                    ] as const
+                  ).map(([mKey, mLabel], idx) => (
+                    <button
+                      key={mKey}
+                      type="button"
+                      onClick={() => onChangeGridMetric(mKey)}
+                      className={`px-2 py-1 font-medium transition-colors whitespace-nowrap ${
+                        idx > 0 ? 'border-l border-slate-200' : ''
+                      } ${
+                        activeRiskMetric === mKey
+                          ? 'bg-slate-900 text-white'
+                          : 'text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      {mLabel}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
             <>
               <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800 cursor-pointer whitespace-nowrap">
                 <input
@@ -1347,20 +1535,25 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
               </label>
 
               {showGridLayer && (
-                <div className="inline-flex rounded border border-slate-300 overflow-hidden text-[11px] bg-white">
+                <div
+                  role="group"
+                  aria-label="Risk view mode"
+                  className="inline-flex rounded border border-slate-300 overflow-hidden text-[11px] bg-white"
+                >
                   {(
                     [
-                      ['cell_tier', t.metricTier],
-                      ['mean_risk', t.metricMeanRisk],
-                      ['max_risk', t.metricMaxRisk],
-                    ] as [GridColorMetric, string][]
-                  ).map(([mKey, mLabel]) => (
+                      ['cell_tier', t.overallRiskToggle],
+                      ['max_risk', t.worstCaseHotspotsToggle],
+                    ] as const
+                  ).map(([mKey, mLabel], idx) => (
                     <button
                       key={mKey}
                       type="button"
                       onClick={() => onChangeGridMetric(mKey)}
                       className={`px-2 py-1 font-medium transition-colors whitespace-nowrap ${
-                        gridMetric === mKey
+                        idx > 0 ? 'border-l border-slate-200' : ''
+                      } ${
+                        activeRiskMetric === mKey
                           ? 'bg-slate-900 text-white'
                           : 'text-slate-600 hover:bg-slate-50'
                       }`}
@@ -1380,49 +1573,38 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                 />
                 {t.highRiskHotspots}
               </label>
-
-              {cells.length > 0 && (
-                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800 cursor-pointer whitespace-nowrap">
-                  <input
-                    type="checkbox"
-                    checked={showMlLayer}
-                    onChange={(e) => onToggleMlLayer(e.target.checked)}
-                    className="rounded border-slate-300 text-sky-700 focus:ring-sky-600"
-                  />
-                  ROI 30 m
-                </label>
-              )}
-
-              {(hasVisibleTerritory || (cells.length > 0 && showMlLayer)) && (
-                <div className="inline-flex items-center gap-1.5 pl-2 border-l border-slate-300">
-                  <span className="text-[11px] text-slate-500">{t.opacity}:</span>
-                  <input
-                    type="range"
-                    min={0.2}
-                    max={1.0}
-                    step={0.05}
-                    value={mlLayerOpacity}
-                    onChange={(e) => setMlLayerOpacity(Number(e.target.value))}
-                    className="w-16 accent-slate-800 cursor-pointer"
-                    title="Adjust territory opacity"
-                  />
-                  <span className="font-mono text-[11px] text-slate-600 w-8">
-                    {Math.round(mlLayerOpacity * 100)}%
-                  </span>
-                </div>
-              )}
             </>
-          ) : (
+          )}
+
+          {cells.length > 0 && (
             <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800 cursor-pointer whitespace-nowrap">
               <input
                 type="checkbox"
-                checked={showNdviLayer}
-                onChange={(e) => onToggleNdviLayer?.(e.target.checked)}
-                className="rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+                checked={showMlLayer}
+                onChange={(e) => onToggleMlLayer(e.target.checked)}
+                className="rounded border-slate-300 text-sky-700 focus:ring-sky-600"
               />
-              <Layers className="w-3.5 h-3.5 text-slate-500" />
-              {t.ndviLayer}
+              ROI 30 m
             </label>
+          )}
+
+          {(hasVisibleTerritory || (cells.length > 0 && showMlLayer)) && (
+            <div className="inline-flex items-center gap-1.5 pl-2 border-l border-slate-300">
+              <span className="text-[11px] text-slate-500">{t.opacity}:</span>
+              <input
+                type="range"
+                min={0.2}
+                max={1.0}
+                step={0.05}
+                value={mlLayerOpacity}
+                onChange={(e) => setMlLayerOpacity(Number(e.target.value))}
+                className="w-16 accent-slate-800 cursor-pointer"
+                title="Adjust territory opacity"
+              />
+              <span className="font-mono text-[11px] text-slate-600 w-8">
+                {Math.round(mlLayerOpacity * 100)}%
+              </span>
+            </div>
           )}
 
           <div className="inline-flex rounded border border-slate-300 overflow-hidden text-xs">
@@ -1444,9 +1626,9 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
         </div>
       </div>
 
-      {/* Live Drawing Instruction Bar */}
+      {/* Desktop Live Drawing Instruction Bar */}
       {drawMode !== 'none' && (
-        <div className="relative z-20 px-3 py-1.5 bg-slate-900 text-slate-100 text-xs font-mono flex items-center justify-between gap-2 border-b border-slate-800">
+        <div className="hidden md:flex relative z-20 px-3 py-1.5 bg-slate-900 text-slate-100 text-xs font-mono items-center justify-between gap-2 border-b border-slate-800">
           <span>
             {drawMode === 'box'
               ? draftPoints.length === 0
@@ -1470,9 +1652,9 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
         </div>
       )}
 
-      {/* Area Guardrail Banner */}
+      {/* Desktop Area Guardrail Banner */}
       {guardrail && guardrail.state === 'blocked' && (
-        <div className="relative z-20 px-3 py-2 bg-red-50 border-b border-red-200 flex items-center justify-between gap-2 text-xs text-red-900">
+        <div className="hidden md:flex relative z-20 px-3 py-2 bg-red-50 border-b border-red-200 items-center justify-between gap-2 text-xs text-red-900">
           <div className="flex items-center gap-2">
             <ShieldAlert className="w-4 h-4 text-red-600 shrink-0" />
             <span>{guardrail.message}</span>
@@ -1488,29 +1670,498 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       )}
 
       {guardrail && guardrail.state === 'warning' && (
-        <div className="relative z-20 px-3 py-1.5 bg-amber-50 border-b border-amber-200 flex items-center gap-2 text-xs text-amber-900">
+        <div className="hidden md:flex relative z-20 px-3 py-1.5 bg-amber-50 border-b border-amber-200 items-center gap-2 text-xs text-amber-900">
           <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
           <span>{guardrail.message}</span>
         </div>
       )}
 
-      {/* Large Map Canvas */}
+      {/* Full-Height Mobile / Large Desktop Map Canvas */}
       <div
-        className={`relative z-0 overflow-hidden h-[72vh] min-h-[480px] sm:min-h-[540px] max-h-[820px] w-full ${
-          drawMode !== 'none' ? 'cursor-crosshair drawing-active' : ''
+        className={`relative z-0 overflow-hidden h-[calc(100dvh-56px)] md:h-[72vh] md:min-h-[540px] md:max-h-[820px] w-full ${
+          drawMode !== 'none' ? 'cursor-crosshair drawing-active touch-none' : ''
         }`}
       >
         <div ref={containerRef} className="w-full h-full" />
 
-        {(isPredicting || isLoadingGrid || isLoadingHotspots) && (
+        {/* Mobile Top Floating Horizontally Scrollable Pill Bar (< 768px) */}
+        <div className="md:hidden absolute top-2.5 left-2.5 right-2.5 z-[450]">
+          <div className="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <select
+              aria-label="Filter study region"
+              value={selectedRegion}
+              onChange={(e) => onSelectRegion(e.target.value as RegionId | 'all')}
+              className="h-10 px-3 text-xs font-semibold rounded-full border border-slate-300/90 bg-white/95 backdrop-blur-md text-slate-900 shadow-md whitespace-nowrap shrink-0"
+            >
+              <option value="all">{t.allRegions}</option>
+              {REGION_ORDER.map((r) => (
+                <option key={r} value={r}>
+                  {lang === 'uz' ? REGION_META[r].labelUz : REGION_META[r].label}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (drawMode === 'box') {
+                  cancelDraft();
+                } else {
+                  dragStartRef.current = null;
+                  boxAwaitingSecondCornerRef.current = false;
+                  setDraftPoints([]);
+                  setHoverPoint(null);
+                  setDrawMode('box');
+                }
+              }}
+              className={`h-10 inline-flex items-center gap-1.5 px-3.5 text-xs font-semibold rounded-full border shadow-md backdrop-blur-md transition-colors whitespace-nowrap shrink-0 ${
+                drawMode === 'box'
+                  ? 'bg-sky-700 text-white border-sky-800'
+                  : 'bg-white/95 text-slate-800 border-slate-300/90'
+              }`}
+            >
+              <BoxSelect className="w-3.5 h-3.5" />
+              {t.drawBox}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (drawMode === 'polygon') {
+                  cancelDraft();
+                } else {
+                  dragStartRef.current = null;
+                  boxAwaitingSecondCornerRef.current = false;
+                  setDraftPoints([]);
+                  setHoverPoint(null);
+                  setDrawMode('polygon');
+                }
+              }}
+              className={`h-10 inline-flex items-center gap-1.5 px-3.5 text-xs font-semibold rounded-full border shadow-md backdrop-blur-md transition-colors whitespace-nowrap shrink-0 ${
+                drawMode === 'polygon'
+                  ? 'bg-sky-700 text-white border-sky-800'
+                  : 'bg-white/95 text-slate-800 border-slate-300/90'
+              }`}
+            >
+              <Pentagon className="w-3.5 h-3.5" />
+              {t.drawPolygon}
+            </button>
+
+            {drawMode === 'polygon' && draftPoints.length >= 3 && (
+              <button
+                type="button"
+                onClick={finishPolygon}
+                className="h-10 inline-flex items-center gap-1 px-3.5 text-xs font-semibold rounded-full bg-emerald-600 text-white shadow-md whitespace-nowrap shrink-0"
+              >
+                {t.finish} ({draftPoints.length})
+              </button>
+            )}
+
+            {drawMode !== 'none' && (
+              <button
+                type="button"
+                onClick={cancelDraft}
+                className="h-10 inline-flex items-center gap-1 px-3 text-xs font-semibold rounded-full border border-slate-300/90 bg-white/95 backdrop-blur-md text-slate-800 shadow-md whitespace-nowrap shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+                {t.cancel}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Mobile Floating Right-Side Stack: Layers Popover + Compact Zoom */}
+        <div
+          ref={mobileLayersRef}
+          className="md:hidden absolute top-14 right-2.5 z-[445] flex flex-col items-end gap-2"
+        >
+          <button
+            type="button"
+            onClick={() => setMobileLayersOpen((v) => !v)}
+            aria-expanded={mobileLayersOpen}
+            className={`h-10 px-3 rounded-full border shadow-md backdrop-blur-md inline-flex items-center gap-1.5 text-xs font-semibold transition-colors ${
+              mobileLayersOpen
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-white/95 text-slate-800 border-slate-300/90'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span>{t.layersBtn}</span>
+          </button>
+
+          {mobileLayersOpen && (
+            <div className="w-64 bg-white/95 backdrop-blur-md border border-slate-200 rounded-2xl shadow-xl p-3 space-y-3 text-xs text-slate-800">
+              <div>
+                <div className="text-[11px] font-semibold text-slate-500 mb-1.5">Basemap</div>
+                <div className="grid grid-cols-3 rounded-lg border border-slate-200 overflow-hidden bg-slate-50">
+                  {(['map', 'topo', 'satellite'] as BasemapMode[]).map((bMode, idx) => (
+                    <button
+                      key={bMode}
+                      type="button"
+                      onClick={() => setBasemap(bMode)}
+                      className={`py-2 text-[11px] font-semibold transition-colors ${
+                        idx > 0 ? 'border-l border-slate-200' : ''
+                      } ${
+                        basemap === bMode
+                          ? 'bg-slate-900 text-white'
+                          : 'text-slate-700 hover:bg-white'
+                      }`}
+                    >
+                      {bMode === 'map'
+                        ? t.basemapMap
+                        : bMode === 'topo'
+                          ? t.basemapTopo
+                          : t.basemapSat}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <label className="flex items-center justify-between py-1 cursor-pointer">
+                <span className="font-medium text-slate-800">{t.uzBorder}</span>
+                <input
+                  type="checkbox"
+                  checked={showUzBoundary}
+                  onChange={(e) => setShowUzBoundary(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300 text-slate-800"
+                />
+              </label>
+
+              {!activeShape && (
+                <div className="space-y-2 pt-2 border-t border-slate-200">
+                  <label className="flex items-center justify-between py-0.5 cursor-pointer">
+                    <span className="font-medium text-slate-800">{t.riskCells}</span>
+                    <input
+                      type="checkbox"
+                      checked={showGridLayer}
+                      onChange={(e) => onToggleGridLayer(e.target.checked)}
+                      className="w-4 h-4 rounded border-slate-300 text-emerald-700"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between py-0.5 cursor-pointer">
+                    <span className="font-medium text-slate-800">{t.highRiskHotspots}</span>
+                    <input
+                      type="checkbox"
+                      checked={showHighRiskLayer}
+                      onChange={(e) => onToggleHighRiskLayer(e.target.checked)}
+                      className="w-4 h-4 rounded border-slate-300 text-red-600"
+                    />
+                  </label>
+                </div>
+              )}
+
+              {(hasVisibleTerritory || (cells.length > 0 && showMlLayer)) && (
+                <div className="pt-2 border-t border-slate-200">
+                  <div className="flex items-center justify-between text-[11px] text-slate-600 mb-1">
+                    <span>{t.opacity}</span>
+                    <span className="font-mono tabular-nums">{Math.round(mlLayerOpacity * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.2}
+                    max={1.0}
+                    step={0.05}
+                    value={mlLayerOpacity}
+                    onChange={(e) => setMlLayerOpacity(Number(e.target.value))}
+                    className="w-full accent-slate-800 cursor-pointer"
+                  />
+                </div>
+              )}
+
+              {activeShape && (
+                <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const map = mapRef.current;
+                      if (!map || !activeShape) return;
+                      const [minLon, minLat, maxLon, maxLat] = activeShape.bbox;
+                      map.fitBounds(
+                        [
+                          [minLat, minLon],
+                          [maxLat, maxLon],
+                        ],
+                        { padding: [36, 36], maxZoom: 15 }
+                      );
+                      setMobileLayersOpen(false);
+                    }}
+                    className="h-9 inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white text-slate-800 font-semibold text-[11px]"
+                  >
+                    <LocateFixed className="w-3.5 h-3.5" />
+                    {t.focusArea}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClearShape();
+                      setMobileLayersOpen(false);
+                    }}
+                    className="h-9 inline-flex items-center justify-center gap-1 rounded-lg border border-red-200 bg-red-50 text-red-700 font-semibold text-[11px]"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    {t.clearShape}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {!mobileLayersOpen && (
+            <div className="flex flex-col bg-white/95 backdrop-blur-md border border-slate-300/90 rounded-2xl shadow-md overflow-hidden">
+              <button
+                type="button"
+                aria-label="Zoom in"
+                onClick={() => mapRef.current?.zoomIn()}
+                className="w-10 h-10 inline-flex items-center justify-center text-slate-700 hover:bg-slate-100 border-b border-slate-200"
+              >
+                <ZoomIn className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                aria-label="Zoom out"
+                onClick={() => mapRef.current?.zoomOut()}
+                className="w-10 h-10 inline-flex items-center justify-center text-slate-700 hover:bg-slate-100 border-b border-slate-200"
+              >
+                <ZoomOut className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                aria-label={t.clearRegionFilter}
+                title={t.clearRegionFilter}
+                onClick={() => {
+                  onSelectRegion('all');
+                  mapRef.current?.setView(DEFAULT_CENTER, DEFAULT_ZOOM, { animate: true });
+                }}
+                className="w-10 h-10 inline-flex items-center justify-center text-slate-700 hover:bg-slate-100"
+              >
+                <LocateFixed className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Mobile Top-Left Floating Status / Drawing Prompt / Guardrail Stack */}
+        <div className="md:hidden absolute top-14 left-2.5 right-24 z-[430] flex flex-col items-start gap-1.5 pointer-events-none">
+          {drawMode !== 'none' && (
+            <div className="pointer-events-auto rounded-xl bg-slate-900/90 backdrop-blur-md text-slate-100 px-3 py-1.5 text-[11px] font-mono shadow-md flex items-center gap-2 max-w-full">
+              <span className="truncate">
+                {drawMode === 'box'
+                  ? draftPoints.length === 0
+                    ? t.drawBoxHintStart
+                    : t.drawBoxHintEnd
+                  : `${t.drawPolyHint} (${draftPoints.length})`}
+              </span>
+              {liveDraftAreaKm2 !== null && (
+                <span
+                  className={`shrink-0 font-bold ${
+                    liveDraftAreaKm2 > MAX_AREA_KM2
+                      ? 'text-red-400'
+                      : liveDraftAreaKm2 > WARN_AREA_KM2
+                        ? 'text-amber-300'
+                        : 'text-emerald-300'
+                  }`}
+                >
+                  {liveDraftAreaKm2.toFixed(1)} km²
+                </span>
+              )}
+            </div>
+          )}
+
+          {guardrail && guardrail.state === 'blocked' && (
+            <div className="pointer-events-auto rounded-xl bg-red-50/95 backdrop-blur-md border border-red-200 px-3 py-2 text-[11px] text-red-900 shadow-md flex items-center gap-2">
+              <ShieldAlert className="w-4 h-4 text-red-600 shrink-0" />
+              <span className="line-clamp-2">{guardrail.message}</span>
+              <button
+                type="button"
+                onClick={onClearShape}
+                className="px-2 py-1 rounded-lg bg-red-600 text-white font-semibold shrink-0"
+              >
+                {t.reset}
+              </button>
+            </div>
+          )}
+
+          {(isNdviAnalyzing || isPredicting || isLoadingGrid || isLoadingHotspots) && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="rounded-full bg-white/95 backdrop-blur-md border border-slate-300 px-3 py-1.5 text-[11px] font-medium text-slate-800 shadow-md flex items-center gap-1.5"
+            >
+              <Loader2 className="w-3.5 h-3.5 text-emerald-700 animate-spin shrink-0" />
+              <span className="truncate">
+                {isNdviAnalyzing
+                  ? t.analyzingNdviMap
+                  : isLoadingHotspots
+                    ? t.loadingHotspots
+                    : isLoadingGrid
+                      ? t.loadingGrid
+                      : t.fetchingPixels}
+              </span>
+            </div>
+          )}
+
+          {drawMode === 'none' && (hasVisibleTerritory || hasVisibleNdvi) && (
+            <div className="rounded-xl bg-white/90 backdrop-blur-md border border-slate-200/90 px-2.5 py-1.5 text-[10px] shadow-sm flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-800">
+              {hasVisibleTerritory ? (
+                activeRiskMetric === 'max_risk' ? (
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[#dc2626] border border-[#991b1b]" />
+                    <span>{t.riskHighLabel}</span>
+                  </span>
+                ) : (
+                  <>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-2 h-2 rounded-xs bg-[#dc2626]/70" />
+                      High
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-2 h-2 rounded-xs bg-[#ea580c]/55" />
+                      Elev
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-2 h-2 rounded-xs bg-[#eab308]/45" />
+                      Med
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-slate-500">
+                      <span className="w-2 h-2 rounded-xs border border-dashed border-slate-400 bg-transparent" />
+                      {t.riskLowClearLabel}
+                    </span>
+                  </>
+                )
+              ) : (
+                <>
+                  <span className="font-semibold text-slate-900">NDVI:</span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-xs bg-[#ea580c]" /> &lt;0.3
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-xs bg-[#fde047]" /> 0.3–0.5
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-xs bg-[#16a34a]" /> 0.7+
+                  </span>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Mobile Clean-Load Exploration Prompt (< 768px) */}
+        {!activeShape && selectedRegion === 'all' && drawMode === 'none' && !hasVisibleTerritory && (
+          <div className="md:hidden absolute bottom-4 left-3 right-3 z-[420] pointer-events-none flex justify-center">
+            <div className="rounded-xl bg-white/92 backdrop-blur-md border border-slate-200/90 px-3.5 py-2 text-[11px] font-medium text-slate-700 shadow-md text-center max-w-sm">
+              {t.cleanMapNote}
+            </div>
+          </div>
+        )}
+
+        {/* Mobile Floating Bottom Switcher above Bottom Sheet (< 768px) */}
+        {(activeShape || (showGridLayer && !isMobileSheetExpanded)) && (
+          <div
+            className={`md:hidden absolute left-1/2 -translate-x-1/2 z-[450] flex flex-col items-center gap-1.5 transition-all duration-200 max-w-[94vw] ${
+              isMobileSheetExpanded
+                ? 'opacity-0 pointer-events-none bottom-4'
+                : hasMobileSheet
+                  ? 'bottom-[136px]'
+                  : 'bottom-4'
+            }`}
+          >
+            {showGridLayer && (!activeShape || shapeOverlayMode === 'risk') && (
+              <div
+                role="group"
+                aria-label="Risk view mode"
+                className="inline-flex rounded-full bg-white/95 backdrop-blur-md border border-slate-300/90 p-0.5 shadow-md text-[11px]"
+              >
+                {(
+                  [
+                    ['cell_tier', t.overallRiskToggle],
+                    ['max_risk', t.worstCaseHotspotsToggle],
+                  ] as const
+                ).map(([mKey, mLabel]) => (
+                  <button
+                    key={mKey}
+                    type="button"
+                    onClick={() => onChangeGridMetric(mKey)}
+                    className={`px-3 py-1.5 rounded-full font-semibold transition-colors whitespace-nowrap ${
+                      activeRiskMetric === mKey
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-700'
+                    }`}
+                  >
+                    {mLabel}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {activeShape && (
+              <div
+                role="group"
+                aria-label="Map overlay mode"
+                className="inline-flex rounded-full bg-white/95 backdrop-blur-md border border-slate-300/90 p-1 shadow-lg text-xs"
+              >
+                <button
+                  type="button"
+                  disabled={!hasNdviForShape}
+                  onClick={() => {
+                    onToggleNdviLayer?.(true);
+                    onToggleGridLayer(false);
+                    onToggleHighRiskLayer(false);
+                  }}
+                  className={`px-3.5 py-2 rounded-full font-semibold transition-colors whitespace-nowrap disabled:opacity-40 ${
+                    shapeOverlayMode === 'ndvi'
+                      ? 'bg-emerald-700 text-white'
+                      : 'text-slate-700'
+                  }`}
+                >
+                  {t.overlayCurrentNdvi}
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasRiskForShape}
+                  onClick={() => {
+                    onToggleNdviLayer?.(false);
+                    onToggleGridLayer(true);
+                    onToggleHighRiskLayer(false);
+                  }}
+                  className={`px-3.5 py-2 rounded-full font-semibold transition-colors whitespace-nowrap disabled:opacity-40 ${
+                    shapeOverlayMode === 'risk'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-700'
+                  }`}
+                >
+                  {t.overlayRisk2030}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToggleNdviLayer?.(false);
+                    onToggleGridLayer(false);
+                    onToggleHighRiskLayer(false);
+                  }}
+                  className={`px-3.5 py-2 rounded-full font-semibold transition-colors whitespace-nowrap ${
+                    shapeOverlayMode === 'none'
+                      ? 'bg-slate-800 text-white'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  {t.overlayHideShort}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Desktop Loading Indicator */}
+        {(isNdviAnalyzing || isPredicting || isLoadingGrid || isLoadingHotspots) && (
           <div
             role="status"
             aria-live="polite"
-            className="absolute top-3 left-3 z-[400] bg-white/95 border border-slate-300 rounded px-3 py-2 text-xs font-medium text-slate-800 shadow-sm flex items-center gap-2"
+            className="hidden md:flex absolute top-3 left-3 z-[400] bg-white/95 border border-slate-300 rounded px-3 py-2 text-xs font-medium text-slate-800 shadow-sm items-center gap-2"
           >
             <Loader2 className="w-4 h-4 text-emerald-700 animate-spin shrink-0" />
             <span>
-              {mode === 'ndvi'
+              {isNdviAnalyzing
                 ? t.analyzingNdviMap
                 : isLoadingHotspots
                   ? t.loadingHotspots
@@ -1521,8 +2172,8 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
           </div>
         )}
 
-        {/* Zoom Controls + Reset Overview */}
-        <div className="absolute top-3 right-3 z-[400] flex flex-col bg-white/95 border border-slate-300 rounded shadow-sm overflow-hidden">
+        {/* Desktop Zoom Controls + Reset Overview */}
+        <div className="hidden md:flex absolute top-3 right-3 z-[400] flex-col bg-white/95 border border-slate-300 rounded shadow-sm overflow-hidden">
           <button
             type="button"
             aria-label="Zoom in"
@@ -1539,169 +2190,144 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
           >
             <ZoomOut className="w-4 h-4" />
           </button>
-          {mode === 'risk' && (
-            <button
-              type="button"
-              aria-label={t.clearRegionFilter}
-              title={t.clearRegionFilter}
-              onClick={() => {
-                onSelectRegion('all');
-                mapRef.current?.setView(DEFAULT_CENTER, DEFAULT_ZOOM, { animate: true });
-              }}
-              className="p-2 text-slate-700 hover:bg-slate-100"
-            >
-              <LocateFixed className="w-4 h-4" />
-            </button>
-          )}
+          <button
+            type="button"
+            aria-label={t.clearRegionFilter}
+            title={t.clearRegionFilter}
+            onClick={() => {
+              onSelectRegion('all');
+              mapRef.current?.setView(DEFAULT_CENTER, DEFAULT_ZOOM, { animate: true });
+            }}
+            className="p-2 text-slate-700 hover:bg-slate-100"
+          >
+            <LocateFixed className="w-4 h-4" />
+          </button>
         </div>
 
-        {/* Bottom Legend & Cursor Coordinates */}
-        {mode === 'risk' ? (
-          <div className="absolute bottom-3 left-3 z-[400] bg-white/95 border border-slate-300 rounded px-3 py-2 text-xs shadow-sm pointer-events-none max-w-[92%]">
-            <div className="font-semibold text-slate-900 mb-1">
-              {gridMetric === 'cell_tier'
-                ? t.relativeRiskLevel
-                : gridMetric === 'mean_risk'
-                  ? `${t.metricMeanRisk} (within-region ranking)`
-                  : `${t.metricMaxRisk} (within-region ranking)`}
-            </div>
+        {/* Desktop Bottom-Left Legend & Cursor Coordinates */}
+        <div className="hidden md:block absolute bottom-3 left-3 z-[400] bg-white/95 border border-slate-300 rounded px-3 py-2 text-xs shadow-sm pointer-events-none max-w-[92%]">
+          {hasVisibleTerritory && (
+            <>
+              <div className="font-semibold text-slate-900 mb-1">
+                {activeRiskMetric === 'max_risk'
+                  ? t.worstCaseLegendTitle
+                  : t.relativeRiskLevel}
+              </div>
 
-            {gridMetric === 'cell_tier' ? (
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-800 font-medium mb-1.5">
-                <span className="inline-flex items-center gap-1.5">
-                  <span
-                    className="w-3 h-3 rounded-xs inline-block border border-slate-700/30"
-                    style={{ backgroundColor: TIER_COLORS.High }}
-                  />
-                  {t.riskHighLabel}
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span
-                    className="w-3 h-3 rounded-xs inline-block border border-slate-700/30"
-                    style={{ backgroundColor: TIER_COLORS.Elevated }}
-                  />
-                  {t.riskElevatedLabel}
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span
-                    className="w-3 h-3 rounded-xs inline-block border border-slate-700/30"
-                    style={{ backgroundColor: TIER_COLORS.Medium }}
-                  />
-                  {t.riskMedLabel}
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span
-                    className="w-3 h-3 rounded-xs inline-block border border-slate-700/30"
-                    style={{ backgroundColor: TIER_COLORS.Low }}
-                  />
-                  {t.riskLowLabel}
-                </span>
-              </div>
-            ) : (
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-slate-800 font-mono text-[11px] mb-1.5">
-                <span className="inline-flex items-center gap-1">
-                  <span className="w-2.5 h-2.5 rounded-xs inline-block" style={{ backgroundColor: '#16a34a' }} />
-                  &lt;0.10
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <span className="w-2.5 h-2.5 rounded-xs inline-block" style={{ backgroundColor: '#65a30d' }} />
-                  0.10–0.20
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <span className="w-2.5 h-2.5 rounded-xs inline-block" style={{ backgroundColor: '#eab308' }} />
-                  0.20–0.40
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <span className="w-2.5 h-2.5 rounded-xs inline-block" style={{ backgroundColor: '#ea580c' }} />
-                  0.40–0.60
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <span className="w-2.5 h-2.5 rounded-xs inline-block" style={{ backgroundColor: '#dc2626' }} />
-                  ≥0.60
-                </span>
-              </div>
+              {activeRiskMetric === 'max_risk' ? (
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-slate-800 font-medium mb-1.5">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-3 h-3 rounded-xs inline-block bg-[#dc2626] border border-[#991b1b]" />
+                    {t.riskHighLabel}
+                  </span>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-800 font-medium mb-1.5">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-3 h-3 rounded-xs inline-block bg-[#dc2626]/70 border border-slate-700/30" />
+                    {t.riskHighLabel}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-3 h-3 rounded-xs inline-block bg-[#ea580c]/55 border border-slate-700/30" />
+                    {t.riskElevatedLabel}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-3 h-3 rounded-xs inline-block bg-[#eab308]/40 border border-slate-700/30" />
+                    {t.riskMedLabel}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-slate-500">
+                    <span className="w-3 h-3 rounded-xs inline-block border border-dashed border-slate-400 bg-transparent" />
+                    {t.riskLowClearLabel}
+                  </span>
+                </div>
+              )}
+            </>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-600">
+            <Crosshair className="w-3 h-3 text-slate-500" />
+            <span>
+              {cursorCoords.lon.toFixed(5)}°E, {cursorCoords.lat.toFixed(5)}°N
+            </span>
+            <span className="text-slate-400">·</span>
+            <span>z{currentZoom}</span>
+            {activeShape && (
+              <>
+                <span className="text-slate-400">·</span>
+                <span>{(activeShape.areaHa / 100).toFixed(2)} km²</span>
+              </>
             )}
-
-            <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-600">
-              <Crosshair className="w-3 h-3 text-slate-500" />
-              <span>
-                {cursorCoords.lon.toFixed(5)}°E, {cursorCoords.lat.toFixed(5)}°N
-              </span>
-              <span className="text-slate-400">·</span>
-              <span>z{currentZoom}</span>
-              {activeShape && (
+            {(() => {
+              if (!ndviResult || ndviResult.status !== 'ok') return null;
+              const [minLon, minLat, maxLon, maxLat] = ndviResult.raster.bbox;
+              if (
+                cursorCoords.lon < minLon ||
+                cursorCoords.lon > maxLon ||
+                cursorCoords.lat < minLat ||
+                cursorCoords.lat > maxLat
+              ) {
+                return null;
+              }
+              const col = Math.floor(
+                ((cursorCoords.lon - minLon) / (maxLon - minLon)) * ndviResult.raster.width
+              );
+              const row = Math.floor(
+                ((maxLat - cursorCoords.lat) / (maxLat - minLat)) * ndviResult.raster.height
+              );
+              if (
+                row < 0 ||
+                row >= ndviResult.raster.height ||
+                col < 0 ||
+                col >= ndviResult.raster.width
+              ) {
+                return null;
+              }
+              const pxIdx = row * ndviResult.raster.width + col;
+              const pxVal = ndviResult.raster.ndvi[pxIdx];
+              if (pxVal === null || pxVal === undefined) return null;
+              const mlScore =
+                clientMlResult && pxIdx < clientMlResult.scores.length
+                  ? clientMlResult.scores[pxIdx]
+                  : null;
+              const mlTier =
+                clientMlResult && pxIdx < clientMlResult.tiers.length
+                  ? clientMlResult.tiers[pxIdx]
+                  : null;
+              return (
                 <>
                   <span className="text-slate-400">·</span>
-                  <span>{(activeShape.areaHa / 100).toFixed(2)} km²</span>
+                  <span className="font-semibold text-emerald-800">NDVI: {pxVal.toFixed(3)}</span>
+                  {mlScore !== null && mlScore !== undefined && mlTier && (
+                    <>
+                      <span className="text-slate-400">·</span>
+                      <span className="font-semibold" style={{ color: TIER_COLORS[mlTier] }}>
+                        Risk: {mlTier} ({mlScore.toFixed(3)})
+                      </span>
+                    </>
+                  )}
                 </>
-              )}
+              );
+            })()}
+          </div>
+        </div>
+
+        {/* Desktop Bottom-Right NDVI Legend (when live NDVI raster is visible) */}
+        {hasVisibleNdvi && (
+          <div className="hidden md:block absolute bottom-3 right-3 z-[400] bg-white/95 border border-slate-300 rounded px-3 py-2 text-xs shadow-sm pointer-events-none">
+            <div className="font-bold text-slate-900 mb-1">NDVI</div>
+            <div className="space-y-1 text-[11px] text-slate-800">
+              {NDVI_LEGEND_ITEMS.map((item) => (
+                <div key={item.range} className="flex items-center gap-2">
+                  <span
+                    className="w-3 h-3 rounded-xs inline-block border border-slate-700/20 shrink-0"
+                    style={{ backgroundColor: item.color }}
+                  />
+                  <span className="font-mono text-slate-600">{item.range}</span>
+                  <span>{item.label}</span>
+                </div>
+              ))}
             </div>
           </div>
-        ) : (
-          <>
-            <div className="absolute bottom-3 left-3 z-[400] bg-white/95 border border-slate-300 rounded px-2.5 py-1.5 text-[11px] shadow-sm pointer-events-none font-mono text-slate-700 flex items-center gap-2">
-              <Crosshair className="w-3 h-3 text-slate-500" />
-              <span>
-                {cursorCoords.lon.toFixed(5)}°E, {cursorCoords.lat.toFixed(5)}°N
-              </span>
-              {activeShape && (
-                <>
-                  <span className="text-slate-400">·</span>
-                  <span>{activeShape.areaHa.toFixed(1)} ha</span>
-                </>
-              )}
-              {(() => {
-                if (!ndviResult || ndviResult.status !== 'ok') return null;
-                const [minLon, minLat, maxLon, maxLat] = ndviResult.raster.bbox;
-                if (
-                  cursorCoords.lon < minLon ||
-                  cursorCoords.lon > maxLon ||
-                  cursorCoords.lat < minLat ||
-                  cursorCoords.lat > maxLat
-                ) {
-                  return null;
-                }
-                const col = Math.floor(
-                  ((cursorCoords.lon - minLon) / (maxLon - minLon)) * ndviResult.raster.width
-                );
-                const row = Math.floor(
-                  ((maxLat - cursorCoords.lat) / (maxLat - minLat)) * ndviResult.raster.height
-                );
-                if (
-                  row < 0 ||
-                  row >= ndviResult.raster.height ||
-                  col < 0 ||
-                  col >= ndviResult.raster.width
-                ) {
-                  return null;
-                }
-                const pxVal = ndviResult.raster.ndvi[row * ndviResult.raster.width + col];
-                if (pxVal === null || pxVal === undefined) return null;
-                return (
-                  <>
-                    <span className="text-slate-400">·</span>
-                    <span className="font-semibold text-emerald-800">NDVI: {pxVal.toFixed(3)}</span>
-                  </>
-                );
-              })()}
-            </div>
-
-            <div className="absolute bottom-3 right-3 z-[400] bg-white/95 border border-slate-300 rounded px-3 py-2 text-xs shadow-sm pointer-events-none">
-              <div className="font-bold text-slate-900 mb-1">NDVI</div>
-              <div className="space-y-1 text-[11px] text-slate-800">
-                {NDVI_LEGEND_ITEMS.map((item) => (
-                  <div key={item.range} className="flex items-center gap-2">
-                    <span
-                      className="w-3 h-3 rounded-xs inline-block border border-slate-700/20 shrink-0"
-                      style={{ backgroundColor: item.color }}
-                    />
-                    <span className="font-mono text-slate-600">{item.range}</span>
-                    <span>{item.label}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </>
         )}
       </div>
     </div>

@@ -1,5 +1,7 @@
 import type { DrawnShape } from '../types/deforestation';
 import type { GridColorMetric, HighRiskPixel, RiskGridCell1Km } from '../types/risk2030';
+import type { ClientMlRiskResult } from './mlModel2030';
+import { clipCanvasToUzbekistan, isPointInUzbekistan } from './uzBoundary';
 
 export interface TerritorialImageResult {
   dataUrl: string;
@@ -7,10 +9,19 @@ export interface TerritorialImageResult {
 }
 
 const TIER_RGB: Record<number, [number, number, number]> = {
-  0: [22, 163, 74],   // Low (#16a34a)
+  0: [22, 163, 74],   // Low (kept transparent on map overlays)
   1: [234, 179, 8],   // Medium (#eab308)
   2: [234, 88, 12],   // Elevated (#ea580c)
   3: [220, 38, 38],   // High (#dc2626)
+};
+
+// Calibrated alphas when Leaflet ImageOverlay opacity defaults to 1.0:
+// Medium = 0.35, Elevated = 0.55, High = 0.70
+const TIER_ALPHA: Record<number, number> = {
+  0: 0,
+  1: 90,
+  2: 140,
+  3: 179,
 };
 
 function tierToIndex(tier: RiskGridCell1Km['cell_tier']): number {
@@ -18,31 +29,6 @@ function tierToIndex(tier: RiskGridCell1Km['cell_tier']): number {
   if (tier === 'Elevated') return 2;
   if (tier === 'Medium') return 1;
   return 0;
-}
-
-function interpolateRiskRgb(score: number): [number, number, number] {
-  const s = Math.max(0, Math.min(1, score));
-  const stops: Array<[number, [number, number, number]]> = [
-    [0.0, [22, 163, 74]],
-    [0.15, [101, 163, 13]],
-    [0.30, [234, 179, 8]],
-    [0.50, [234, 88, 12]],
-    [0.75, [220, 38, 38]],
-    [1.0, [153, 27, 27]],
-  ];
-  for (let i = 0; i < stops.length - 1; i++) {
-    const [t0, c0] = stops[i];
-    const [t1, c1] = stops[i + 1];
-    if (s <= t1) {
-      const f = (s - t0) / Math.max(1e-6, t1 - t0);
-      return [
-        Math.round(c0[0] + (c1[0] - c0[0]) * f),
-        Math.round(c0[1] + (c1[1] - c0[1]) * f),
-        Math.round(c0[2] + (c1[2] - c0[2]) * f),
-      ];
-    }
-  }
-  return [153, 27, 27];
 }
 
 function clipCanvasToShape(
@@ -76,14 +62,15 @@ export function buildTerritorialRiskImage(
   metric: GridColorMetric,
   clipShape?: DrawnShape | null
 ): TerritorialImageResult | null {
-  if (cells.length === 0) return null;
+  const uzCells = cells.filter((c) => isPointInUzbekistan(c.cell_lon, c.cell_lat));
+  if (uzCells.length === 0) return null;
 
   let minLon = Infinity;
   let maxLon = -Infinity;
   let minLat = Infinity;
   let maxLat = -Infinity;
-  for (let i = 0; i < cells.length; i++) {
-    const c = cells[i];
+  for (let i = 0; i < uzCells.length; i++) {
+    const c = uzCells[i];
     if (c.cell_lon < minLon) minLon = c.cell_lon;
     if (c.cell_lon > maxLon) maxLon = c.cell_lon;
     if (c.cell_lat < minLat) minLat = c.cell_lat;
@@ -127,8 +114,8 @@ export function buildTerritorialRiskImage(
   const rxPx = Math.ceil((radiusDeg / lonSpan) * width);
   const ryPx = Math.ceil((radiusDeg / latSpan) * height);
 
-  for (let i = 0; i < cells.length; i++) {
-    const c = cells[i];
+  for (let i = 0; i < uzCells.length; i++) {
+    const c = uzCells[i];
     const cx = ((c.cell_lon - minLon) / lonSpan) * width;
     const cy = ((maxLat - c.cell_lat) / latSpan) * height;
     const x0 = Math.max(0, Math.floor(cx - rxPx));
@@ -165,36 +152,29 @@ export function buildTerritorialRiskImage(
 
   const labelGrid = new Int8Array(width * height);
   labelGrid.fill(-1);
-  const valGrid = new Float32Array(width * height);
 
   const threshold = 0.24;
   for (let i = 0; i < width * height; i++) {
     const w = weightSum[i];
     if (w < threshold) continue;
-    const meanVal = riskSum[i] / w;
-    valGrid[i] = meanVal;
-    if (metric === 'cell_tier') {
-      const w0 = tierW0[i];
-      const w1 = tierW1[i];
-      const w2 = tierW2[i];
-      const w3 = tierW3[i];
-      let best = 0;
-      let bestW = w0;
-      if (w1 > bestW) {
-        best = 1;
-        bestW = w1;
-      }
-      if (w2 > bestW) {
-        best = 2;
-        bestW = w2;
-      }
-      if (w3 > bestW) {
-        best = 3;
-      }
-      labelGrid[i] = best;
-    } else {
-      labelGrid[i] = meanVal >= 0.6 ? 4 : meanVal >= 0.4 ? 3 : meanVal >= 0.2 ? 2 : meanVal >= 0.1 ? 1 : 0;
+    const w0 = tierW0[i];
+    const w1 = tierW1[i];
+    const w2 = tierW2[i];
+    const w3 = tierW3[i];
+    let best = 0;
+    let bestW = w0;
+    if (w1 > bestW) {
+      best = 1;
+      bestW = w1;
     }
+    if (w2 > bestW) {
+      best = 2;
+      bestW = w2;
+    }
+    if (w3 > bestW) {
+      best = 3;
+    }
+    labelGrid[i] = best;
   }
 
   const canvas = document.createElement('canvas');
@@ -206,56 +186,86 @@ export function buildTerritorialRiskImage(
   const imgData = ctx.createImageData(width, height);
   const data = imgData.data;
 
-  for (let py = 0; py < height; py++) {
-    for (let px = 0; px < width; px++) {
-      const idx = py * width + px;
-      const lbl = labelGrid[idx];
-      if (lbl < 0) continue;
+  if (metric === 'max_risk') {
+    const highMask = new Uint8Array(width * height);
+    for (let i = 0; i < width * height; i++) {
+      if (labelGrid[i] === 3) {
+        highMask[i] = 1;
+      }
+    }
+    for (let py = 0; py < height; py++) {
+      for (let px = 0; px < width; px++) {
+        const idx = py * width + px;
+        if (!highMask[idx]) continue;
+        const isEdge =
+          px === 0 ||
+          px === width - 1 ||
+          py === 0 ||
+          py === height - 1 ||
+          !highMask[idx - 1] ||
+          !highMask[idx + 1] ||
+          !highMask[idx - width] ||
+          !highMask[idx + width];
+        const off = idx * 4;
+        if (isEdge) {
+          data[off] = 153;
+          data[off + 1] = 27;
+          data[off + 2] = 27;
+          data[off + 3] = 225;
+        } else {
+          data[off] = 220;
+          data[off + 1] = 38;
+          data[off + 2] = 38;
+          data[off + 3] = 179;
+        }
+      }
+    }
+  } else {
+    for (let py = 0; py < height; py++) {
+      for (let px = 0; px < width; px++) {
+        const idx = py * width + px;
+        const lbl = labelGrid[idx];
+        // Leave Low risk (lbl === 0) and outside background (lbl < 0) completely transparent
+        if (lbl <= 0) continue;
 
-      // Detect outer territorial boundary or tier contour boundary
-      const isOuterEdge =
-        px === 0 ||
-        px === width - 1 ||
-        py === 0 ||
-        py === height - 1 ||
-        labelGrid[idx - 1] < 0 ||
-        labelGrid[idx + 1] < 0 ||
-        labelGrid[idx - width] < 0 ||
-        labelGrid[idx + width] < 0;
+        const isOuterEdge =
+          px === 0 ||
+          px === width - 1 ||
+          py === 0 ||
+          py === height - 1 ||
+          labelGrid[idx - 1] <= 0 ||
+          labelGrid[idx + 1] <= 0 ||
+          labelGrid[idx - width] <= 0 ||
+          labelGrid[idx + width] <= 0;
 
-      const isContour =
-        !isOuterEdge &&
-        (labelGrid[idx - 1] !== lbl ||
-          labelGrid[idx + 1] !== lbl ||
-          labelGrid[idx - width] !== lbl ||
-          labelGrid[idx + width] !== lbl);
+        const isContour =
+          !isOuterEdge &&
+          (labelGrid[idx - 1] !== lbl ||
+            labelGrid[idx + 1] !== lbl ||
+            labelGrid[idx - width] !== lbl ||
+            labelGrid[idx + width] !== lbl);
 
-      const rgb =
-        metric === 'cell_tier'
-          ? TIER_RGB[lbl] ?? TIER_RGB[0]
-          : interpolateRiskRgb(valGrid[idx]);
+        const rgb = TIER_RGB[lbl] ?? TIER_RGB[1];
+        const baseAlpha = TIER_ALPHA[lbl] ?? 90;
 
-      const off = idx * 4;
-      if (isOuterEdge) {
-        data[off] = Math.round(rgb[0] * 0.55);
-        data[off + 1] = Math.round(rgb[1] * 0.55);
-        data[off + 2] = Math.round(rgb[2] * 0.55);
-        data[off + 3] = 230;
-      } else if (isContour) {
-        data[off] = Math.round(rgb[0] * 0.8);
-        data[off + 1] = Math.round(rgb[1] * 0.8);
-        data[off + 2] = Math.round(rgb[2] * 0.8);
-        data[off + 3] = 205;
-      } else {
-        data[off] = rgb[0];
-        data[off + 1] = rgb[1];
-        data[off + 2] = rgb[2];
-        data[off + 3] = 175;
+        const off = idx * 4;
+        if (isOuterEdge || isContour) {
+          data[off] = Math.round(rgb[0] * 0.8);
+          data[off + 1] = Math.round(rgb[1] * 0.8);
+          data[off + 2] = Math.round(rgb[2] * 0.8);
+          data[off + 3] = Math.min(220, baseAlpha + 35);
+        } else {
+          data[off] = rgb[0];
+          data[off + 1] = rgb[1];
+          data[off + 2] = rgb[2];
+          data[off + 3] = baseAlpha;
+        }
       }
     }
   }
 
   ctx.putImageData(imgData, 0, 0);
+  clipCanvasToUzbekistan(ctx, minLon, maxLon, minLat, maxLat, width, height);
 
   if (clipShape) {
     clipCanvasToShape(ctx, clipShape, minLon, maxLon, minLat, maxLat, width, height);
@@ -274,14 +284,15 @@ export function buildTerritorialHotspotImage(
   pixels: HighRiskPixel[],
   clipShape?: DrawnShape | null
 ): TerritorialImageResult | null {
-  if (pixels.length === 0) return null;
+  const uzPixels = pixels.filter((p) => isPointInUzbekistan(p.lon, p.lat));
+  if (uzPixels.length === 0) return null;
 
   let minLon = Infinity;
   let maxLon = -Infinity;
   let minLat = Infinity;
   let maxLat = -Infinity;
-  for (let i = 0; i < pixels.length; i++) {
-    const p = pixels[i];
+  for (let i = 0; i < uzPixels.length; i++) {
+    const p = uzPixels[i];
     if (p.lon < minLon) minLon = p.lon;
     if (p.lon > maxLon) maxLon = p.lon;
     if (p.lat < minLat) minLat = p.lat;
@@ -315,8 +326,8 @@ export function buildTerritorialHotspotImage(
   // Stamp pixel coordinates onto a fine raster, then smooth with a radius kernel
   // so pixels merge into solid organic territory patches (never dots).
   const rawCount = new Float32Array(width * height);
-  for (let i = 0; i < pixels.length; i++) {
-    const p = pixels[i];
+  for (let i = 0; i < uzPixels.length; i++) {
+    const p = uzPixels[i];
     const px = Math.min(width - 1, Math.max(0, Math.floor(((p.lon - minLon) / lonSpan) * width)));
     const py = Math.min(height - 1, Math.max(0, Math.floor(((maxLat - p.lat) / latSpan) * height)));
     rawCount[py * width + px] += 0.6 + p.risk_score * 0.8;
@@ -421,6 +432,7 @@ export function buildTerritorialHotspotImage(
   }
 
   ctx.putImageData(imgData, 0, 0);
+  clipCanvasToUzbekistan(ctx, minLon, maxLon, minLat, maxLat, width, height);
 
   if (clipShape) {
     clipCanvasToShape(ctx, clipShape, minLon, maxLon, minLat, maxLat, width, height);
@@ -434,3 +446,91 @@ export function buildTerritorialHotspotImage(
     ],
   };
 }
+
+export function buildClientMlRiskImage(
+  clientRisk: ClientMlRiskResult,
+  metric: GridColorMetric,
+  clipShape?: DrawnShape | null
+): TerritorialImageResult | null {
+  const { width, height, bbox, scores, tiers } = clientRisk;
+  if (width <= 0 || height <= 0 || scores.length === 0) return null;
+
+  const [minLon, minLat, maxLon, maxLat] = bbox;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const imgData = ctx.createImageData(width, height);
+  const data = imgData.data;
+  const isHotspotsOnly = metric === 'max_risk';
+
+  if (isHotspotsOnly) {
+    // Render ONLY High-risk (Top 10%) pixels in crisp red with subtle dark-red border;
+    // leave Low, Medium, and Elevated areas completely transparent.
+    for (let py = 0; py < height; py++) {
+      for (let px = 0; px < width; px++) {
+        const i = py * width + px;
+        if (tiers[i] !== 'High') continue;
+
+        const isBorder =
+          px === 0 ||
+          px === width - 1 ||
+          py === 0 ||
+          py === height - 1 ||
+          tiers[i - 1] !== 'High' ||
+          tiers[i + 1] !== 'High' ||
+          tiers[i - width] !== 'High' ||
+          tiers[i + width] !== 'High';
+
+        const off = i * 4;
+        if (isBorder) {
+          data[off] = 153;
+          data[off + 1] = 27;
+          data[off + 2] = 27;
+          data[off + 3] = 225;
+        } else {
+          data[off] = 220;
+          data[off + 1] = 38;
+          data[off + 2] = 38;
+          data[off + 3] = 179;
+        }
+      }
+    }
+  } else {
+    for (let py = 0; py < height; py++) {
+      for (let px = 0; px < width; px++) {
+        const i = py * width + px;
+        const score = scores[i];
+        const tier = tiers[i];
+        // Keep Low risk completely transparent so underlying greenery shows cleanly
+        if (score === null || tier === null || tier === 'Low') continue;
+
+        const tIdx = tierToIndex(tier);
+        const rgb = TIER_RGB[tIdx] ?? TIER_RGB[1];
+        const alpha = TIER_ALPHA[tIdx] ?? 90;
+        const off = i * 4;
+        data[off] = rgb[0];
+        data[off + 1] = rgb[1];
+        data[off + 2] = rgb[2];
+        data[off + 3] = alpha;
+      }
+    }
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+
+  if (clipShape) {
+    clipCanvasToShape(ctx, clipShape, minLon, maxLon, minLat, maxLat, width, height);
+  }
+
+  return {
+    dataUrl: canvas.toDataURL('image/png'),
+    bounds: [
+      [minLat, minLon],
+      [maxLat, maxLon],
+    ],
+  };
+}
+

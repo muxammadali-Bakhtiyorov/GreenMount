@@ -7,7 +7,6 @@ import {
 } from 'react';
 import {
   AlertTriangle,
-  BarChart3,
   ChevronDown,
   Download,
   FileText,
@@ -15,9 +14,8 @@ import {
   Info,
   Loader2,
   Map as MapIcon,
-  Play,
+  MoreVertical,
   Trees,
-  X,
 } from 'lucide-react';
 import { AreaInfoPage } from './components/AreaInfoPage';
 import {
@@ -28,13 +26,17 @@ import {
   type DrawMode,
   type MapViewport,
 } from './components/InteractiveMap';
-import { NdviChartsDrawer } from './components/NdviChartsDrawer';
-import { NdviOptionBPanel } from './components/NdviOptionBPanel';
 import { PipelineDrawer } from './components/PipelineDrawer';
+import {
+  NDVI_ELIGIBILITY_THRESHOLD,
+  UnifiedAnalysisPanel,
+  type UnifiedRiskSummary,
+} from './components/UnifiedAnalysisPanel';
 import { translations, type Language } from './lib/i18n';
 import {
   decodeCompactPixels,
   EMPTY_AREA_MESSAGE,
+  estimateAreaPixelsAt30m,
   evaluateAreaGuardrail,
   serializeCellsToGeoJson,
   serializePixelsCsv,
@@ -54,6 +56,11 @@ import {
   serializeHighRiskPixelsToCsv,
   TIER_COLORS,
 } from './lib/risk2030Data';
+import {
+  scoreNdviRasterClientSide,
+  type ClientMlRiskResult,
+} from './lib/mlModel2030';
+import { isPointInUzbekistan } from './lib/uzBoundary';
 import type { ScoredPixelRow } from './lib/risk_model.js';
 import type {
   ChoroplethCellFeature,
@@ -63,7 +70,6 @@ import type {
   PredictionSummary,
 } from './types/deforestation';
 import type {
-  AppMode,
   AppPage,
   NdviAnalyzeResult,
   NdviQueryParams,
@@ -117,8 +123,9 @@ export default function App() {
   const drawDebounceRef = useRef<number | null>(null);
   const riskCacheRef = useRef<Map<string, CachedRiskResult>>(new Map());
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const mobileMenuRef = useRef<HTMLDivElement | null>(null);
+  const lastGatedKeyRef = useRef<string>('');
 
-  const [mode, setMode] = useState<AppMode>('risk');
   const [lang, setLang] = useState<Language>('en');
   const [page, setPageState] = useState<AppPage>(readInitialPage);
 
@@ -223,6 +230,26 @@ export default function App() {
     [ensureHighRiskPixelsLoaded]
   );
 
+  const handleChangeGridMetric = useCallback(
+    (metric: GridColorMetric) => {
+      setGridMetric(metric);
+      if (metric === 'max_risk') {
+        void ensureHighRiskPixelsLoaded();
+      }
+    },
+    [ensureHighRiskPixelsLoaded]
+  );
+
+  const handleToggleGridLayer = useCallback(
+    (next: boolean) => {
+      setShowGridLayer(next);
+      if (next && gridMetric === 'max_risk') {
+        void ensureHighRiskPixelsLoaded();
+      }
+    },
+    [gridMetric, ensureHighRiskPixelsLoaded]
+  );
+
   // Shared drafted ROI shape & persistent map viewport
   const [activeShape, setActiveShape] = useState<DrawnShape | null>(null);
   const [drawMode, setDrawMode] = useState<DrawMode>('none');
@@ -240,6 +267,16 @@ export default function App() {
       setSelectedGridCell(null);
       setSelectedHotspotPixel(null);
       if (region !== 'all') {
+        if (ndviAbortRef.current) {
+          ndviAbortRef.current.abort();
+          ndviAbortRef.current = null;
+        }
+        setActiveShape(null);
+        setNdviResult(null);
+        setNdviErrorMsg(null);
+        setIsNdviAnalyzing(false);
+        setGuardrail(null);
+        lastGatedKeyRef.current = '';
         setReportRegion(region);
         setShowGridLayer(true);
       } else if (!activeShape) {
@@ -255,7 +292,7 @@ export default function App() {
     setMapViewport(vp);
   }, []);
 
-  // Custom ROI 30 m Risk state
+  // Custom ROI 30 m Risk state (optional fallback)
   const [records, setRecords] = useState<PredictionRecord[]>([]);
   const [cells, setCells] = useState<ChoroplethCellFeature[]>([]);
   const [summary, setSummary] = useState<PredictionSummary | null>(null);
@@ -265,34 +302,41 @@ export default function App() {
   const [emptyMessage, setEmptyMessage] = useState<string | null>(null);
   const [riskErrorMsg, setRiskErrorMsg] = useState<string | null>(null);
 
-  // Current NDVI state
+  // Current NDVI state (default to leaf-on summer window for montane vegetation screening)
   const [ndviParams, setNdviParams] = useState<NdviQueryParams>({
-    startDate: '2025-03-01',
-    endDate: '2025-04-30',
-    maxCloud: 20,
+    startDate: '2025-06-01',
+    endDate: '2025-08-31',
+    maxCloud: 25,
     baselineYear: null,
   });
   const [ndviResult, setNdviResult] = useState<NdviAnalyzeResult | null>(null);
   const [isNdviAnalyzing, setIsNdviAnalyzing] = useState<boolean>(false);
   const [ndviErrorMsg, setNdviErrorMsg] = useState<string | null>(null);
   const [showNdviLayer, setShowNdviLayer] = useState<boolean>(true);
-  const [showDeclineLayer, setShowDeclineLayer] = useState<boolean>(true);
+  const [showDeclineLayer] = useState<boolean>(true);
   const [downloadingFormat, setDownloadingFormat] = useState<'ndvi' | 's2' | 'diff' | null>(null);
 
   // Panels & Menus
-  const [isNdviPanelOpen, setIsNdviPanelOpen] = useState<boolean>(false);
   const [isGuideOpen, setIsGuideOpen] = useState<boolean>(false);
   const [isExportOpen, setIsExportOpen] = useState<boolean>(false);
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
+  const [isMobileSheetExpanded, setIsMobileSheetExpanded] = useState<boolean>(false);
 
   useEffect(() => {
-    if (!isExportOpen) return;
+    if (!isExportOpen && !isMobileMenuOpen) return;
     const onPointerDown = (e: MouseEvent) => {
-      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+      if (isExportOpen && exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
         setIsExportOpen(false);
+      }
+      if (isMobileMenuOpen && mobileMenuRef.current && !mobileMenuRef.current.contains(e.target as Node)) {
+        setIsMobileMenuOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsExportOpen(false);
+      if (e.key === 'Escape') {
+        setIsExportOpen(false);
+        setIsMobileMenuOpen(false);
+      }
     };
     document.addEventListener('mousedown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
@@ -300,7 +344,7 @@ export default function App() {
       document.removeEventListener('mousedown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [isExportOpen]);
+  }, [isExportOpen, isMobileMenuOpen]);
 
   const tierBreakdowns = useMemo(
     () => computeRegionTierBreakdowns(gridCells1Km),
@@ -312,11 +356,21 @@ export default function App() {
     return gridCells1Km.filter((c) => c.region === selectedRegion);
   }, [gridCells1Km, selectedRegion]);
 
-  // 2025->2030 ML Dataset analysis scoped to the user's drawn Box or Polygon
+  const uzGridCells1Km = useMemo(
+    () => gridCells1Km.filter((c) => isPointInUzbekistan(c.cell_lon, c.cell_lat)),
+    [gridCells1Km]
+  );
+
+  const uzHighRiskPixels = useMemo(
+    () => highRiskPixels.filter((p) => isPointInUzbekistan(p.lon, p.lat)),
+    [highRiskPixels]
+  );
+
+  // 2025->2030 ML Dataset analysis scoped to the user's drawn Box or Polygon inside Uzbekistan
   const shapeAnalysis = useMemo(() => {
-    if (!activeShape || gridCells1Km.length === 0) return null;
-    return analyzeShapeWith2030Dataset(activeShape, gridCells1Km, highRiskPixels);
-  }, [activeShape, gridCells1Km, highRiskPixels]);
+    if (!activeShape || uzGridCells1Km.length === 0) return null;
+    return analyzeShapeWith2030Dataset(activeShape, uzGridCells1Km, uzHighRiskPixels);
+  }, [activeShape, uzGridCells1Km, uzHighRiskPixels]);
 
   const gridTierCounts = useMemo(() => {
     if (activeShape && shapeAnalysis) {
@@ -347,7 +401,23 @@ export default function App() {
   const [, setSelectedIdState] = useState<string | null>(null);
   const setSelectedId = setSelectedIdState;
 
-  const humanRiskSummary = useMemo(() => {
+  const isShapeNdviEligible = Boolean(
+    ndviResult?.status === 'ok' && ndviResult.stats.mean >= NDVI_ELIGIBILITY_THRESHOLD
+  );
+
+  const hasRegionOverlap = Boolean(
+    shapeAnalysis && (shapeAnalysis.cellCount > 0 || shapeAnalysis.highPixelCount > 0)
+  );
+
+  const gatedShapeAnalysis = isShapeNdviEligible ? shapeAnalysis : null;
+
+  const clientMlResult = useMemo<ClientMlRiskResult | null>(() => {
+    if (!activeShape || !isShapeNdviEligible || hasRegionOverlap) return null;
+    if (!ndviResult || ndviResult.status !== 'ok') return null;
+    return scoreNdviRasterClientSide(ndviResult, activeShape);
+  }, [activeShape, isShapeNdviEligible, hasRegionOverlap, ndviResult]);
+
+  const unifiedRiskSummary = useMemo<UnifiedRiskSummary | null>(() => {
     const pickOverallTier = (
       counts: Record<RiskTier, number>,
       totalCells: number,
@@ -365,7 +435,7 @@ export default function App() {
       return 'Low';
     };
 
-    if (activeShape && shapeAnalysis) {
+    if (activeShape && shapeAnalysis && hasRegionOverlap) {
       const cellCount = shapeAnalysis.cellCount;
       const highElevPct =
         cellCount > 0
@@ -374,19 +444,33 @@ export default function App() {
       const topRiskPct = shapeAnalysis.highSharePct;
       const overallTier = pickOverallTier(shapeAnalysis.tierCounts, cellCount, topRiskPct);
       return {
-        source: 'shape' as const,
-        hasData: cellCount > 0 || shapeAnalysis.highPixelCount > 0,
+        overallTier,
+        highElevPct,
+        topRiskPct,
         regionLabels: shapeAnalysis.regions.map((r) =>
           lang === 'uz' ? REGION_META[r].labelUz : REGION_META[r].label
         ),
         multiRegion: shapeAnalysis.regions.length > 1,
-        overallTier,
-        highElevPct,
-        topRiskPct,
-        areaHa: activeShape.areaHa,
-        areaKm2: activeShape.areaHa / 100,
-        tierCounts: shapeAnalysis.tierCounts,
-        cellCount,
+        hasRegionOverlap: true,
+        source: 'atlas',
+        meanRisk: shapeAnalysis.meanRisk,
+        scoredPixels: shapeAnalysis.totalPixels,
+      };
+    }
+
+    if (activeShape && !hasRegionOverlap && clientMlResult) {
+      return {
+        overallTier: clientMlResult.overallTier,
+        highElevPct: clientMlResult.highElevPct,
+        topRiskPct: clientMlResult.highSharePct,
+        regionLabels: ndviResult?.meta.regionLabel ? [ndviResult.meta.regionLabel] : [],
+        multiRegion: false,
+        hasRegionOverlap: false,
+        source: 'client-ml',
+        meanRisk: clientMlResult.meanRisk,
+        maxRisk: clientMlResult.maxRisk,
+        scoredPixels: clientMlResult.scoredPixels,
+        tierCounts: clientMlResult.tierCounts,
       };
     }
 
@@ -405,22 +489,58 @@ export default function App() {
       const overallTier = pickOverallTier(tierCounts, cellCount, topRiskPct);
       const regMeta = REGION_META[selectedRegion];
       return {
-        source: 'region' as const,
-        hasData: true,
-        regionLabels: [lang === 'uz' ? regMeta.labelUz : regMeta.label],
-        multiRegion: false,
         overallTier,
         highElevPct,
         topRiskPct,
-        areaHa: null,
-        areaKm2: null,
-        tierCounts,
-        cellCount,
+        regionLabels: [lang === 'uz' ? regMeta.labelUz : regMeta.label],
+        multiRegion: false,
+        hasRegionOverlap: true,
+        source: 'atlas',
       };
     }
 
     return null;
-  }, [activeShape, shapeAnalysis, selectedRegion, filteredGridCells, lang]);
+  }, [
+    activeShape,
+    shapeAnalysis,
+    hasRegionOverlap,
+    clientMlResult,
+    ndviResult?.meta.regionLabel,
+    selectedRegion,
+    filteredGridCells,
+    lang,
+  ]);
+
+  // Step 2 gate: once Step 1 Current NDVI finishes for a drawn shape,
+  // turn on risk overlays ONLY if mean NDVI >= 0.45 (atlas inside 6 regions, client-side ML outside).
+  useEffect(() => {
+    if (!activeShape || isNdviAnalyzing) return;
+    if (!ndviResult && !ndviErrorMsg) return;
+
+    const gateKey = `${activeShape.id}|${ndviParams.startDate}|${ndviParams.endDate}|${ndviParams.maxCloud}|${ndviResult?.status ?? 'err'}|${ndviResult?.status === 'ok' ? ndviResult.stats.mean.toFixed(3) : 'na'}|${hasRegionOverlap ? 'atlas' : 'client'}`;
+    if (lastGatedKeyRef.current === gateKey) return;
+    lastGatedKeyRef.current = gateKey;
+
+    if (isShapeNdviEligible) {
+      setShowGridLayer(true);
+      setShowHighRiskLayer(false);
+      setShowNdviLayer(false);
+    } else {
+      setShowGridLayer(false);
+      setShowHighRiskLayer(false);
+      setShowNdviLayer(true);
+    }
+  }, [
+    activeShape,
+    isNdviAnalyzing,
+    ndviResult,
+    ndviErrorMsg,
+    ndviParams.startDate,
+    ndviParams.endDate,
+    ndviParams.maxCloud,
+    isShapeNdviEligible,
+    hasRegionOverlap,
+  ]);
 
   const warnings = summary?.warnings ?? [];
   const hasUntestedWarning = warnings.some(
@@ -590,27 +710,40 @@ export default function App() {
     []
   );
 
-  const handleShapeDrawn = useCallback(
-    (shape: DrawnShape) => {
+  const startSequentialAnalysis = useCallback(
+    (shape: DrawnShape, shouldFitShape: boolean) => {
       if (drawDebounceRef.current !== null) {
         window.clearTimeout(drawDebounceRef.current);
         drawDebounceRef.current = null;
       }
+      lastGatedKeyRef.current = '';
 
       setActiveShape(shape);
       setSelectedGridCell(null);
       setSelectedHotspotPixel(null);
+      // Keep territorial risk layers OFF while Step 1 checks Current NDVI greenness
+      setShowGridLayer(false);
+      setShowHighRiskLayer(false);
+      setShowNdviLayer(true);
+      void ensureHighRiskPixelsLoaded();
 
-      if (mode === 'risk') {
-        setShowGridLayer(true);
-        setShowHighRiskLayer(true);
-        void ensureHighRiskPixelsLoaded();
-      } else {
-        setIsNdviPanelOpen(true);
-      }
+      const areaKm2 = shape.areaHa / 100;
+      const ndviGuardrail: GuardrailEvaluation =
+        areaKm2 > 400
+          ? {
+              state: 'blocked',
+              areaKm2,
+              estimatedPixels: estimateAreaPixelsAt30m(shape.areaHa),
+              message: `Area too large (${areaKm2.toFixed(1)} km² > 400 km² limit for Sentinel-2 NDVI check). Draw a smaller box or polygon.`,
+            }
+          : {
+              state: 'nominal',
+              areaKm2,
+              estimatedPixels: estimateAreaPixelsAt30m(shape.areaHa),
+              message: `Area ${areaKm2.toFixed(2)} km².`,
+            };
 
-      const evalResult = evaluateAreaGuardrail(shape.areaHa, shape.bbox);
-      setGuardrail(evalResult);
+      setGuardrail(ndviGuardrail);
       setRiskErrorMsg(null);
       setNdviErrorMsg(null);
       setEmptyMessage(null);
@@ -618,37 +751,30 @@ export default function App() {
       setCells([]);
       setSummary(null);
       setNdviResult(null);
+
+      if (shouldFitShape) {
+        setFitShapeTrigger((n) => n + 1);
+      }
+
+      if (ndviGuardrail.state !== 'blocked') {
+        void executeNdviAnalyze(shape, ndviParams);
+      }
     },
-    [mode, ensureHighRiskPixelsLoaded]
+    [ensureHighRiskPixelsLoaded, executeNdviAnalyze, ndviParams]
+  );
+
+  const handleShapeDrawn = useCallback(
+    (shape: DrawnShape) => {
+      startSequentialAnalysis(shape, false);
+    },
+    [startSequentialAnalysis]
   );
 
   const handleApplyGeoJsonShape = useCallback(
     (shape: DrawnShape) => {
-      setActiveShape(shape);
-      setSelectedGridCell(null);
-      setSelectedHotspotPixel(null);
-      if (mode === 'risk') {
-        setShowGridLayer(true);
-        setShowHighRiskLayer(true);
-        void ensureHighRiskPixelsLoaded();
-      } else {
-        setIsNdviPanelOpen(true);
-      }
-      const evalResult = evaluateAreaGuardrail(shape.areaHa, shape.bbox);
-      setGuardrail(evalResult);
-      setRiskErrorMsg(null);
-      setNdviErrorMsg(null);
-      setEmptyMessage(null);
-      setRecords([]);
-      setCells([]);
-      setSummary(null);
-      setNdviResult(null);
-      setFitShapeTrigger((n) => n + 1);
-      if (mode === 'ndvi' && evalResult.state !== 'blocked') {
-        void executeNdviAnalyze(shape, ndviParams);
-      }
+      startSequentialAnalysis(shape, true);
     },
-    [mode, ensureHighRiskPixelsLoaded, executeNdviAnalyze, ndviParams]
+    [startSequentialAnalysis]
   );
 
   const handleDownloadGeoTiff = useCallback(
@@ -720,6 +846,7 @@ export default function App() {
       ndviAbortRef.current.abort();
       ndviAbortRef.current = null;
     }
+    lastGatedKeyRef.current = '';
     setActiveShape(null);
     setGuardrail(null);
     setSelectedId(null);
@@ -731,7 +858,6 @@ export default function App() {
     setNdviResult(null);
     setIsPredicting(false);
     setIsNdviAnalyzing(false);
-    setIsNdviPanelOpen(false);
     setRiskErrorMsg(null);
     setNdviErrorMsg(null);
     setEmptyMessage(null);
@@ -744,13 +870,13 @@ export default function App() {
 
   const handleExportGridCsv = useCallback(() => {
     const cellsToExport =
-      activeShape && shapeAnalysis && shapeAnalysis.cellCount > 0
-        ? shapeAnalysis.cells
+      activeShape && gatedShapeAnalysis && gatedShapeAnalysis.cellCount > 0
+        ? gatedShapeAnalysis.cells
         : filteredGridCells;
     if (cellsToExport.length === 0) return;
     setIsExportOpen(false);
     const suffix =
-      activeShape && shapeAnalysis && shapeAnalysis.cellCount > 0
+      activeShape && gatedShapeAnalysis && gatedShapeAnalysis.cellCount > 0
         ? 'selection'
         : selectedRegion === 'all'
           ? 'all'
@@ -760,17 +886,17 @@ export default function App() {
       serializeGrid1KmToCsv(cellsToExport),
       'text/csv;charset=utf-8'
     );
-  }, [activeShape, shapeAnalysis, filteredGridCells, selectedRegion]);
+  }, [activeShape, gatedShapeAnalysis, filteredGridCells, selectedRegion]);
 
   const handleExportGridGeoJson = useCallback(() => {
     const cellsToExport =
-      activeShape && shapeAnalysis && shapeAnalysis.cellCount > 0
-        ? shapeAnalysis.cells
+      activeShape && gatedShapeAnalysis && gatedShapeAnalysis.cellCount > 0
+        ? gatedShapeAnalysis.cells
         : filteredGridCells;
     if (cellsToExport.length === 0) return;
     setIsExportOpen(false);
     const suffix =
-      activeShape && shapeAnalysis && shapeAnalysis.cellCount > 0
+      activeShape && gatedShapeAnalysis && gatedShapeAnalysis.cellCount > 0
         ? 'selection'
         : selectedRegion === 'all'
           ? 'all'
@@ -780,19 +906,19 @@ export default function App() {
       serializeGrid1KmToGeoJson(cellsToExport),
       'application/geo+json;charset=utf-8'
     );
-  }, [activeShape, shapeAnalysis, filteredGridCells, selectedRegion]);
+  }, [activeShape, gatedShapeAnalysis, filteredGridCells, selectedRegion]);
 
   const handleExportHighRiskCsv = useCallback(() => {
     const subset =
-      activeShape && shapeAnalysis
-        ? shapeAnalysis.highRiskPixels
+      activeShape && gatedShapeAnalysis
+        ? gatedShapeAnalysis.highRiskPixels
         : selectedRegion === 'all'
           ? highRiskPixels
           : highRiskPixels.filter((p) => p.region === selectedRegion);
     if (subset.length === 0) return;
     setIsExportOpen(false);
     const suffix =
-      activeShape && shapeAnalysis
+      activeShape && gatedShapeAnalysis
         ? 'selection'
         : selectedRegion === 'all'
           ? 'all'
@@ -802,13 +928,24 @@ export default function App() {
       serializeHighRiskPixelsToCsv(subset),
       'text/csv;charset=utf-8'
     );
-  }, [activeShape, shapeAnalysis, highRiskPixels, selectedRegion]);
+  }, [activeShape, gatedShapeAnalysis, highRiskPixels, selectedRegion]);
 
   const handleExportCsv = useCallback(() => {
-    if (records.length === 0 || guardrail?.state === 'blocked') return;
-    setIsExportOpen(false);
-    triggerDownload('roi_pixels.csv', serializePixelsCsv(records), 'text/csv;charset=utf-8');
-  }, [records, guardrail?.state]);
+    if (guardrail?.state === 'blocked') return;
+    if (records.length > 0) {
+      setIsExportOpen(false);
+      triggerDownload('roi_pixels.csv', serializePixelsCsv(records), 'text/csv;charset=utf-8');
+      return;
+    }
+    if (clientMlResult && clientMlResult.samplePixels.length > 0) {
+      setIsExportOpen(false);
+      const header = 'lon,lat,ndvi2025,risk_score,tier';
+      const rows = clientMlResult.samplePixels.map(
+        (p) => `${p.lon},${p.lat},${p.ndvi2025.toFixed(4)},${p.risk_score.toFixed(4)},${p.tier}`
+      );
+      triggerDownload('client_ml_pixels.csv', [header, ...rows].join('\n'), 'text/csv;charset=utf-8');
+    }
+  }, [records, clientMlResult, guardrail?.state]);
 
   const handleExportGeoJson = useCallback(() => {
     if (cells.length === 0 || guardrail?.state === 'blocked') return;
@@ -820,44 +957,35 @@ export default function App() {
     );
   }, [cells, guardrail?.state]);
 
-  const canExportGrid =
-    (activeShape && shapeAnalysis ? shapeAnalysis.cellCount : filteredGridCells.length) > 0;
-  const canExportHighRisk =
-    (activeShape && shapeAnalysis ? shapeAnalysis.highPixelCount : highRiskPixels.length) > 0;
-  const canExportCsv = records.length > 0 && guardrail?.state !== 'blocked';
+  const canExportGrid = activeShape
+    ? Boolean(gatedShapeAnalysis && gatedShapeAnalysis.cellCount > 0)
+    : filteredGridCells.length > 0;
+  const canExportHighRisk = activeShape
+    ? Boolean(gatedShapeAnalysis && gatedShapeAnalysis.highPixelCount > 0)
+    : highRiskPixels.length > 0;
+  const canExportCsv =
+    (records.length > 0 || Boolean(clientMlResult && clientMlResult.samplePixels.length > 0)) &&
+    guardrail?.state !== 'blocked';
   const canExportGeoJson = cells.length > 0 && guardrail?.state !== 'blocked';
   const canExportAny = canExportGrid || canExportHighRisk || canExportCsv || canExportGeoJson;
   const t = translations[lang];
 
-  const riskSourceNote = useMemo(() => {
-    if (activeShape && shapeAnalysis) {
-      const areaKm2 = activeShape.areaHa / 100;
-      const regs =
-        shapeAnalysis.regions.length > 0
-          ? shapeAnalysis.regions
-              .map((r) => (lang === 'uz' ? REGION_META[r].labelUz : REGION_META[r].label))
-              .join(', ')
-          : t.selectedArea;
-      return `${regs} · ${shapeAnalysis.cellCount.toLocaleString()} × 1 km ${t.cellsLabel} (${shapeAnalysis.totalPixels.toLocaleString()} ${t.pixelsLabel}) · ${areaKm2.toFixed(2)} km²`;
-    }
-    if (selectedRegion !== 'all') {
-      const regionLabel =
-        lang === 'uz' ? REGION_META[selectedRegion].labelUz : REGION_META[selectedRegion].label;
-      return `${regionLabel} · ${gridTierCounts.total.toLocaleString()} × 1 km ${t.cellsLabel} (${gridTierCounts.pixels.toLocaleString()} ${t.pixelsLabel})`;
-    }
-    return `${t.allRegions} · ${gridTierCounts.total.toLocaleString()} × 1 km ${t.cellsLabel} (${gridTierCounts.pixels.toLocaleString()} ${t.pixelsLabel})`;
-  }, [activeShape, shapeAnalysis, selectedRegion, lang, gridTierCounts, t]);
+  const selectedRegionLabel =
+    selectedRegion !== 'all'
+      ? lang === 'uz'
+        ? REGION_META[selectedRegion].labelUz
+        : REGION_META[selectedRegion].label
+      : null;
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
-      {/* 3-Zone Header */}
-      <header className="sticky top-0 z-30 bg-white border-b border-slate-200 px-4 sm:px-6 py-2.5 flex items-center justify-between gap-4 sm:gap-8">
+      {/* 3-Zone Header (56px compact native mobile bar <768px; 3-zone bar on md+) */}
+      <header className="sticky top-0 z-30 h-14 md:h-auto bg-white border-b border-slate-200 px-3 sm:px-6 md:py-2.5 flex items-center justify-between gap-2 md:gap-8">
         {/* Zone 1: Brand Wordmark */}
         <a
           href="#top"
           onClick={(e) => {
             e.preventDefault();
-            setMode('risk');
             setPage('workbench');
           }}
           className="inline-flex items-center gap-2 whitespace-nowrap shrink-0"
@@ -870,52 +998,13 @@ export default function App() {
           </span>
         </a>
 
-        {/* Zone 2: Navigation & Mode Links */}
-        <nav className="flex items-center gap-2 sm:gap-3 overflow-x-auto">
-          <div
-            role="tablist"
-            aria-label="Analysis mode"
-            className="inline-flex items-center p-0.5 bg-slate-100 border border-slate-200 rounded-md text-xs shrink-0"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={page === 'workbench' && mode === 'risk'}
-              onClick={() => {
-                setMode('risk');
-                setPage('workbench');
-              }}
-              className={`px-2.5 py-1 rounded font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                page === 'workbench' && mode === 'risk'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {t.riskMode}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={page === 'workbench' && mode === 'ndvi'}
-              onClick={() => {
-                setMode('ndvi');
-                setPage('workbench');
-              }}
-              className={`px-2.5 py-1 rounded font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                page === 'workbench' && mode === 'ndvi'
-                  ? 'bg-white text-emerald-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {t.ndviMode}
-            </button>
-          </div>
-
+        {/* Zone 2: Desktop Navigation Links (hidden on < 768px; moved into overflow menu on mobile) */}
+        <nav className="hidden md:flex items-center gap-3 overflow-x-auto">
           <div className="inline-flex items-center p-0.5 bg-slate-100 border border-slate-200 rounded-md text-xs shrink-0">
             <button
               type="button"
               onClick={() => setPage('workbench')}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded font-medium transition-colors whitespace-nowrap shrink-0 ${
                 page === 'workbench'
                   ? 'bg-slate-900 text-white'
                   : 'text-slate-600 hover:text-slate-900'
@@ -927,7 +1016,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setPage('area-info')}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded font-medium transition-colors whitespace-nowrap shrink-0 ${
                 page === 'area-info'
                   ? 'bg-slate-900 text-white'
                   : 'text-slate-600 hover:text-slate-900'
@@ -939,8 +1028,8 @@ export default function App() {
           </div>
         </nav>
 
-        {/* Zone 3: Actions */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Zone 3 (Desktop): Actions */}
+        <div className="hidden md:flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setLang(lang === 'en' ? 'uz' : 'en')}
@@ -950,7 +1039,7 @@ export default function App() {
             {lang === 'en' ? "O'zbekcha" : 'English'}
           </button>
 
-          {mode === 'risk' && page === 'workbench' && (
+          {page === 'workbench' && (
             <div ref={exportMenuRef} className="relative">
               <button
                 type="button"
@@ -1041,6 +1130,159 @@ export default function App() {
             <HelpCircle className="w-4 h-4" />
           </button>
         </div>
+
+        {/* Mobile Compact Actions (< 768px): UZ/EN toggle + Overflow Menu */}
+        <div className="flex md:hidden items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setLang(lang === 'en' ? 'uz' : 'en')}
+            className="min-w-[44px] h-9 px-2.5 text-xs font-bold rounded-lg border border-slate-300 bg-white text-slate-800 active:bg-slate-100 whitespace-nowrap"
+            title="Switch Language / Tilni O'zgartirish"
+          >
+            {lang === 'en' ? 'UZ' : 'EN'}
+          </button>
+
+          <div ref={mobileMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setIsMobileMenuOpen((v) => !v)}
+              aria-label="More options"
+              aria-expanded={isMobileMenuOpen}
+              className="w-10 h-10 inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 active:bg-slate-100"
+            >
+              <MoreVertical className="w-4 h-4" />
+            </button>
+
+            {isMobileMenuOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 mt-1.5 w-60 bg-white border border-slate-200 rounded-xl shadow-xl py-1.5 z-50 text-xs"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setPage('workbench');
+                    setIsMobileMenuOpen(false);
+                  }}
+                  className={`w-full text-left px-3.5 py-2.5 flex items-center gap-2 font-medium ${
+                    page === 'workbench' ? 'bg-slate-100 text-slate-950 font-semibold' : 'text-slate-700'
+                  }`}
+                >
+                  <MapIcon className="w-4 h-4 text-slate-500" />
+                  <span>{t.map}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setPage('area-info');
+                    setIsMobileMenuOpen(false);
+                  }}
+                  className={`w-full text-left px-3.5 py-2.5 flex items-center gap-2 font-medium ${
+                    page === 'area-info' ? 'bg-slate-100 text-slate-950 font-semibold' : 'text-slate-700'
+                  }`}
+                >
+                  <FileText className="w-4 h-4 text-slate-500" />
+                  <span>{t.areaInfo}</span>
+                </button>
+
+                {page === 'workbench' && canExportAny && (
+                  <>
+                    <div className="my-1 border-t border-slate-100" />
+                    <div className="px-3.5 py-1 text-[10px] font-semibold text-slate-400 uppercase tracking-wide">
+                      {t.export}
+                    </div>
+                    {canExportGrid && (
+                      <>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            handleExportGridCsv();
+                            setIsMobileMenuOpen(false);
+                          }}
+                          className="w-full text-left px-3.5 py-2 text-slate-800 hover:bg-slate-50 flex items-center justify-between"
+                        >
+                          <span>{t.gridCsv}</span>
+                          <span className="font-mono text-[10px] text-slate-400">.csv</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            handleExportGridGeoJson();
+                            setIsMobileMenuOpen(false);
+                          }}
+                          className="w-full text-left px-3.5 py-2 text-slate-800 hover:bg-slate-50 flex items-center justify-between"
+                        >
+                          <span>{t.gridGeoJson}</span>
+                          <span className="font-mono text-[10px] text-slate-400">.geojson</span>
+                        </button>
+                      </>
+                    )}
+                    {canExportHighRisk && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          handleExportHighRiskCsv();
+                          setIsMobileMenuOpen(false);
+                        }}
+                        className="w-full text-left px-3.5 py-2 text-slate-800 hover:bg-slate-50 flex items-center justify-between"
+                      >
+                        <span>{t.highRiskCsv}</span>
+                        <span className="font-mono text-[10px] text-slate-400">.csv</span>
+                      </button>
+                    )}
+                    {canExportCsv && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          handleExportCsv();
+                          setIsMobileMenuOpen(false);
+                        }}
+                        className="w-full text-left px-3.5 py-2 text-slate-800 hover:bg-slate-50 flex items-center justify-between"
+                      >
+                        <span>{t.pixelsCsv} (ROI)</span>
+                        <span className="font-mono text-[10px] text-slate-400">.csv</span>
+                      </button>
+                    )}
+                    {canExportGeoJson && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          handleExportGeoJson();
+                          setIsMobileMenuOpen(false);
+                        }}
+                        className="w-full text-left px-3.5 py-2 text-slate-800 hover:bg-slate-50 flex items-center justify-between"
+                      >
+                        <span>{t.cellsGeoJson} (ROI)</span>
+                        <span className="font-mono text-[10px] text-slate-400">.geojson</span>
+                      </button>
+                    )}
+                  </>
+                )}
+
+                <div className="my-1 border-t border-slate-100" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsGuideOpen(true);
+                    setIsMobileMenuOpen(false);
+                  }}
+                  className="w-full text-left px-3.5 py-2.5 text-slate-700 hover:bg-slate-50 flex items-center gap-2 font-medium"
+                >
+                  <HelpCircle className="w-4 h-4 text-slate-500" />
+                  <span>{t.guideTitle}</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
       </header>
 
       {page === 'area-info' ? (
@@ -1055,7 +1297,6 @@ export default function App() {
           reportRegion={reportRegion}
           onChangeReportRegion={setReportRegion}
           onFocusRegionOnMap={(r) => {
-            setMode('risk');
             setPage('workbench');
             handleSelectRegion(r);
           }}
@@ -1063,7 +1304,6 @@ export default function App() {
           onSelectPixelOnMap={(px) => {
             setSelectedHotspotPixel(px);
             setSelectedGridCell(null);
-            setMode('risk');
             setPage('workbench');
             setSelectedRegion(px.region);
             setShowGridLayer(true);
@@ -1077,7 +1317,8 @@ export default function App() {
           }}
           onOpenMethodology={() => setIsGuideOpen(true)}
           activeShape={activeShape}
-          shapeAnalysis={shapeAnalysis}
+          shapeAnalysis={gatedShapeAnalysis}
+          clientMlResult={clientMlResult}
           ndviResult={ndviResult}
           isNdviAnalyzing={isNdviAnalyzing}
           riskRecords={records}
@@ -1096,266 +1337,109 @@ export default function App() {
         />
       ) : (
         <>
-          {mode === 'risk' && (
-            <>
-              {/* Clean Status Strip (whisper-quiet on default clean map) */}
-              {!humanRiskSummary && (
-                <div className="bg-white border-b border-slate-200 px-4 sm:px-6 py-1.5 text-xs text-slate-600 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    {(isPredicting || isLoadingGrid || isLoadingHotspots) && (
-                      <Loader2 className="w-3.5 h-3.5 text-emerald-700 animate-spin" />
-                    )}
-                    <span>{t.cleanMapNote}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setIsGuideOpen(true)}
-                    className="text-slate-500 hover:text-slate-900 font-medium whitespace-nowrap"
-                  >
-                    {t.guideTitle}
-                  </button>
-                </div>
-              )}
-
-              {/* Compact Plain-Language Risk Summary Panel (when Box/Polygon drawn or Region selected) */}
-              {humanRiskSummary && (
-                <section className="mx-3 sm:mx-4 mt-3 bg-white border border-slate-200 rounded-md px-4 py-3 text-xs space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                      <span className="font-bold text-slate-900 text-sm">
-                        {humanRiskSummary.source === 'shape'
-                          ? t.drawnAnalysisTitle
-                          : humanRiskSummary.regionLabels[0]}
-                      </span>
-                      {humanRiskSummary.source === 'shape' && humanRiskSummary.areaKm2 !== null && (
-                        <>
-                          <span className="text-slate-300">·</span>
-                          <span className="font-mono text-slate-600 tabular-nums">
-                            {humanRiskSummary.areaHa?.toFixed(1)} ha ({humanRiskSummary.areaKm2.toFixed(2)} km²)
-                          </span>
-                        </>
-                      )}
-                      {humanRiskSummary.source === 'shape' &&
-                        humanRiskSummary.regionLabels.length > 0 && (
-                          <>
-                            <span className="text-slate-300">·</span>
-                            <span className="font-medium text-emerald-800">
-                              {humanRiskSummary.regionLabels.join(', ')}
-                            </span>
-                          </>
-                        )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      {activeShape && !isNdviPanelOpen && (
-                        <button
-                          type="button"
-                          onClick={() => setIsNdviPanelOpen(true)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-800 font-medium hover:bg-slate-50"
-                        >
-                          <BarChart3 className="w-3.5 h-3.5 text-emerald-700" />
-                          {t.ndviCharts}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (shapeAnalysis?.regions[0]) {
-                            setReportRegion(shapeAnalysis.regions[0]);
-                          } else if (selectedRegion !== 'all') {
-                            setReportRegion(selectedRegion);
-                          }
-                          setPage('area-info');
-                        }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-800 font-medium hover:bg-slate-50"
-                      >
-                        <FileText className="w-3.5 h-3.5 text-slate-600" />
-                        {t.viewRegionalReport}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (activeShape) handleClearShape();
-                          else handleSelectRegion('all');
-                        }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-700 font-medium hover:bg-slate-50"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                        {activeShape ? t.clearShape : t.clear}
-                      </button>
-                    </div>
-                  </div>
-
-                  {humanRiskSummary.hasData ? (
-                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pt-2 border-t border-slate-100">
-                      <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
-                        <div>
-                          <div className="text-[11px] text-slate-500">{t.overallRiskLevel}</div>
-                          <div
-                            className="text-base font-bold"
-                            style={{ color: TIER_COLORS[humanRiskSummary.overallTier] }}
-                          >
-                            {humanRiskSummary.overallTier}
-                          </div>
-                        </div>
-                        <div className="h-7 w-px bg-slate-200 hidden sm:block" />
-                        <div>
-                          <div className="text-[11px] text-slate-500">{t.highElevatedArea}</div>
-                          <div className="text-base font-bold font-mono tabular-nums text-slate-900">
-                            {humanRiskSummary.highElevPct.toFixed(0)}%
-                          </div>
-                        </div>
-                        <div className="h-7 w-px bg-slate-200 hidden sm:block" />
-                        <p className="text-xs sm:text-sm text-slate-800 font-medium max-w-xl">
-                          {Math.round(humanRiskSummary.topRiskPct) >= 1
-                            ? lang === 'uz'
-                              ? `Ushbu hududning ${Math.round(humanRiskSummary.topRiskPct)}% ${t.topRiskTakeawayPrefix}`
-                              : `${Math.round(humanRiskSummary.topRiskPct)}% ${t.topRiskTakeawayPrefix}`
-                            : Math.round(humanRiskSummary.highElevPct) >= 1
-                              ? lang === 'uz'
-                                ? `Ushbu hududning ${Math.round(humanRiskSummary.highElevPct)}% ${t.elevatedTakeawayPrefix}`
-                                : `${Math.round(humanRiskSummary.highElevPct)}% ${t.elevatedTakeawayPrefix}`
-                              : t.lowRiskTakeaway}
-                        </p>
-                      </div>
-
-                      {humanRiskSummary.multiRegion && (
-                        <span className="text-[11px] text-amber-800">
-                          {t.multiRegionWarning}
-                        </span>
-                      )}
-                    </div>
-                  ) : activeShape ? (
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 text-slate-700">
-                      <span>{t.outsideStudyRegions}</span>
-                      <button
-                        type="button"
-                        onClick={() => void executeRiskPrediction(activeShape)}
-                        disabled={isPredicting}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-700 text-white font-semibold rounded hover:bg-emerald-800 disabled:opacity-50"
-                      >
-                        <Play className="w-3.5 h-3.5" />
-                        {t.runRisk}
-                      </button>
-                    </div>
-                  ) : null}
-                </section>
-              )}
-
-              {datasetError && (
-                <div
-                  role="alert"
-                  className="mx-4 sm:mx-6 mt-3 px-3 py-2 bg-red-50 border border-red-200 rounded text-xs text-red-900"
-                >
-                  {datasetError}
-                </div>
-              )}
-
-              {warnings.length > 0 && (
-                <div
-                  role="region"
-                  aria-label="Model warnings"
-                  className={`mx-4 sm:mx-6 mt-3 px-3.5 py-2.5 rounded-md border text-xs flex items-start gap-2.5 ${
-                    hasUntestedWarning
-                      ? 'bg-amber-50 border-amber-300 text-amber-950'
-                      : 'bg-sky-50 border-sky-200 text-sky-950'
-                  }`}
-                >
-                  <AlertTriangle
-                    className={`w-4 h-4 shrink-0 mt-0.5 ${
-                      hasUntestedWarning ? 'text-amber-600' : 'text-sky-600'
-                    }`}
-                  />
-                  <div className="space-y-1">
-                    {hasUntestedWarning && (
-                      <div className="font-semibold">{t.untestedNotice}</div>
-                    )}
-                    <ul className="list-disc pl-4 space-y-0.5">
-                      {warnings.map((w, idx) => (
-                        <li key={idx}>{w}</li>
-                      ))}
-                    </ul>
-                  </div>
-                </div>
-              )}
-
-              {emptyMessage && !riskErrorMsg && (
-                <div
-                  role="status"
-                  className="mx-4 sm:mx-6 mt-3 px-3.5 py-2.5 bg-slate-100 border border-slate-300 rounded-md text-xs text-slate-800 flex flex-wrap items-center justify-between gap-2"
-                >
-                  <div className="flex items-center gap-2">
-                    <Info className="w-4 h-4 text-slate-600 shrink-0" />
-                    <span>{t.emptyAreaMessage}</span>
-                  </div>
-                  {activeShape && (
-                    <button
-                      type="button"
-                      onClick={handleClearShape}
-                      className="px-2.5 py-1 rounded bg-slate-800 text-white font-medium hover:bg-slate-700 shrink-0"
-                    >
-                      {t.clearShape}
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {riskErrorMsg && (
-                <div
-                  role="alert"
-                  className="mx-4 sm:mx-6 mt-3 px-3 py-2 bg-red-50 border border-red-200 rounded text-xs text-red-900"
-                >
-                  {riskErrorMsg}
-                </div>
-              )}
-            </>
+          {/* Clean Status Strip (desktop only so mobile map stays full-height) */}
+          {!activeShape && selectedRegion === 'all' && (
+            <div className="hidden md:flex bg-white border-b border-slate-200 px-4 sm:px-6 py-1.5 text-xs text-slate-600 items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                {(isNdviAnalyzing || isPredicting || isLoadingGrid || isLoadingHotspots) && (
+                  <Loader2 className="w-3.5 h-3.5 text-emerald-700 animate-spin" />
+                )}
+                <span>{t.cleanMapNote}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsGuideOpen(true)}
+                className="text-slate-500 hover:text-slate-900 font-medium whitespace-nowrap"
+              >
+                {t.guideTitle}
+              </button>
+            </div>
           )}
 
-          <main className="flex-1 max-w-[1600px] w-full mx-auto p-3 sm:p-4">
-            <div className="flex flex-col lg:flex-row gap-4 items-stretch">
-              {mode === 'ndvi' ? (
-                <NdviOptionBPanel
-                  key="ndvi-left-panel"
-                  lang={lang}
-                  queryParams={ndviParams}
-                  onChangeParams={(next) => {
-                    setNdviParams(next);
-                    if (activeShape && ndviResult) {
-                      void executeNdviAnalyze(activeShape, next);
-                    }
-                  }}
-                  drawMode={drawMode}
-                  onStartDrawBox={() => setDrawMode(drawMode === 'box' ? 'none' : 'box')}
-                  onStartDrawPolygon={() => setDrawMode(drawMode === 'polygon' ? 'none' : 'polygon')}
-                  onClearShape={handleClearShape}
-                  activeShape={activeShape}
-                  isAnalyzing={isNdviAnalyzing}
-                  downloadingFormat={downloadingFormat}
-                  result={ndviResult}
-                  errorMsg={ndviErrorMsg}
-                  onRunAnalyze={() => {
-                    if (activeShape) void executeNdviAnalyze(activeShape, ndviParams);
-                  }}
-                  onApplyGeoJsonShape={handleApplyGeoJsonShape}
-                  onDownloadGeoTiff={(fmt) => void handleDownloadGeoTiff(fmt)}
-                  showDeclineLayer={showDeclineLayer}
-                  onToggleDeclineLayer={setShowDeclineLayer}
-                />
-              ) : null}
+          {datasetError && (
+            <div
+              role="alert"
+              className="mx-4 sm:mx-6 mt-3 px-3 py-2 bg-red-50 border border-red-200 rounded text-xs text-red-900"
+            >
+              {datasetError}
+            </div>
+          )}
 
+          {warnings.length > 0 && (
+            <div
+              role="region"
+              aria-label="Model warnings"
+              className={`mx-4 sm:mx-6 mt-3 px-3.5 py-2.5 rounded-md border text-xs flex items-start gap-2.5 ${
+                hasUntestedWarning
+                  ? 'bg-amber-50 border-amber-300 text-amber-950'
+                  : 'bg-sky-50 border-sky-200 text-sky-950'
+              }`}
+            >
+              <AlertTriangle
+                className={`w-4 h-4 shrink-0 mt-0.5 ${
+                  hasUntestedWarning ? 'text-amber-600' : 'text-sky-600'
+                }`}
+              />
+              <div className="space-y-1">
+                {hasUntestedWarning && (
+                  <div className="font-semibold">{t.untestedNotice}</div>
+                )}
+                <ul className="list-disc pl-4 space-y-0.5">
+                  {warnings.map((w, idx) => (
+                    <li key={idx}>{w}</li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          )}
+
+          {emptyMessage && !riskErrorMsg && (
+            <div
+              role="status"
+              className="mx-4 sm:mx-6 mt-3 px-3.5 py-2.5 bg-slate-100 border border-slate-300 rounded-md text-xs text-slate-800 flex flex-wrap items-center justify-between gap-2"
+            >
+              <div className="flex items-center gap-2">
+                <Info className="w-4 h-4 text-slate-600 shrink-0" />
+                <span>{t.emptyAreaMessage}</span>
+              </div>
+              {activeShape && (
+                <button
+                  type="button"
+                  onClick={handleClearShape}
+                  className="px-2.5 py-1 rounded bg-slate-800 text-white font-medium hover:bg-slate-700 shrink-0"
+                >
+                  {t.clearShape}
+                </button>
+              )}
+            </div>
+          )}
+
+          {riskErrorMsg && (
+            <div
+              role="alert"
+              className="mx-4 sm:mx-6 mt-3 px-3 py-2 bg-red-50 border border-red-200 rounded text-xs text-red-900"
+            >
+              {riskErrorMsg}
+            </div>
+          )}
+
+          <main className="flex-1 w-full md:max-w-[1600px] md:mx-auto p-0 md:p-4">
+            <div className="flex flex-col md:flex-row md:gap-4 items-stretch">
               <div key="persistent-map-stage" className="flex-1 min-w-0">
                 <InteractiveMap
                   lang={lang}
-                  mode={mode}
-                  gridCells1Km={gridCells1Km}
-                  highRiskPixels={highRiskPixels}
-                  shapeAnalysis={shapeAnalysis}
+                  gridCells1Km={uzGridCells1Km}
+                  highRiskPixels={uzHighRiskPixels}
+                  shapeAnalysis={gatedShapeAnalysis}
+                  clientMlResult={clientMlResult}
                   selectedRegion={selectedRegion}
                   onSelectRegion={handleSelectRegion}
                   gridMetric={gridMetric}
-                  onChangeGridMetric={setGridMetric}
+                  onChangeGridMetric={handleChangeGridMetric}
+                  hasMobileSheet={Boolean(activeShape || selectedRegion !== 'all')}
+                  isMobileSheetExpanded={isMobileSheetExpanded}
                   showGridLayer={showGridLayer}
-                  onToggleGridLayer={setShowGridLayer}
+                  onToggleGridLayer={handleToggleGridLayer}
                   showHighRiskLayer={showHighRiskLayer}
                   onToggleHighRiskLayer={handleToggleHighRiskLayer}
                   isLoadingGrid={isLoadingGrid}
@@ -1373,12 +1457,13 @@ export default function App() {
                   records={records}
                   cells={cells}
                   ndviResult={ndviResult}
+                  isNdviAnalyzing={isNdviAnalyzing}
                   activeShape={activeShape}
-                  guardrail={mode === 'ndvi' || records.length > 0 || isPredicting ? guardrail : null}
+                  guardrail={guardrail}
                   showMlLayer={showMlLayer}
                   showNdviLayer={showNdviLayer}
                   showDeclineLayer={showDeclineLayer}
-                  isPredicting={mode === 'risk' ? isPredicting : isNdviAnalyzing}
+                  isPredicting={isPredicting}
                   fitBoundsTrigger={0}
                   fitShapeTrigger={fitShapeTrigger}
                   initialViewport={mapViewport}
@@ -1393,36 +1478,48 @@ export default function App() {
                   onToggleNdviLayer={setShowNdviLayer}
                   onShapeDrawn={handleShapeDrawn}
                   onClearShape={handleClearShape}
-                  onSelectRecord={(r) => {
-                    if (mode === 'risk') setSelectedId(r.id);
-                  }}
+                  onSelectRecord={(r) => setSelectedId(r.id)}
                 />
               </div>
 
-              {mode === 'risk' ? (
-                <NdviChartsDrawer
-                  key="ndvi-right-panel"
+              {(activeShape || selectedRegion !== 'all') && (
+                <UnifiedAnalysisPanel
                   lang={lang}
-                  isOpen={isNdviPanelOpen}
-                  onClose={() => setIsNdviPanelOpen(false)}
                   activeShape={activeShape}
-                  queryParams={ndviParams}
-                  onChangeParams={(next) => {
+                  selectedRegionLabel={selectedRegionLabel}
+                  isNdviAnalyzing={isNdviAnalyzing}
+                  ndviResult={ndviResult}
+                  ndviErrorMsg={ndviErrorMsg}
+                  ndviParams={ndviParams}
+                  onChangeNdviParams={(next) => {
                     setNdviParams(next);
-                    if (activeShape && ndviResult) {
+                    if (activeShape && (activeShape.areaHa / 100) <= 400) {
                       void executeNdviAnalyze(activeShape, next);
                     }
                   }}
-                  isAnalyzing={isNdviAnalyzing}
-                  result={ndviResult}
-                  errorMsg={ndviErrorMsg}
-                  downloadingFormat={downloadingFormat}
-                  onRunAnalyze={() => {
-                    if (activeShape) void executeNdviAnalyze(activeShape, ndviParams);
+                  onRetryNdvi={() => {
+                    if (activeShape && (activeShape.areaHa / 100) <= 400) {
+                      void executeNdviAnalyze(activeShape, ndviParams);
+                    }
                   }}
+                  downloadingFormat={downloadingFormat}
                   onDownloadGeoTiff={(fmt) => void handleDownloadGeoTiff(fmt)}
+                  riskSummary={unifiedRiskSummary}
+                  onOpenRegionalReport={() => {
+                    if (shapeAnalysis?.regions[0]) {
+                      setReportRegion(shapeAnalysis.regions[0]);
+                    } else if (selectedRegion !== 'all') {
+                      setReportRegion(selectedRegion);
+                    }
+                    setPage('area-info');
+                  }}
+                  onClear={() => {
+                    if (activeShape) handleClearShape();
+                    else handleSelectRegion('all');
+                  }}
+                  onMobileSheetExpandChange={setIsMobileSheetExpanded}
                 />
-              ) : null}
+              )}
             </div>
           </main>
         </>
