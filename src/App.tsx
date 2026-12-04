@@ -141,9 +141,8 @@ export default function App() {
   const [reportRegion, setReportRegion] = useState<RegionId>('arslanbob');
   const [fitRegionTrigger, setFitRegionTrigger] = useState<number>(0);
   const [gridMetric, setGridMetric] = useState<GridColorMetric>('cell_tier');
-  // Clean map by default: both territorial layers OFF on initial load
+  // Clean map by default: territorial overlay OFF on initial load
   const [showGridLayer, setShowGridLayer] = useState<boolean>(false);
-  const [showHighRiskLayer, setShowHighRiskLayer] = useState<boolean>(false);
   const [, setSelectedGridCell] = useState<RiskGridCell1Km | null>(null);
   const [selectedHotspotPixel, setSelectedHotspotPixel] = useState<HighRiskPixel | null>(null);
   const [focusTarget, setFocusTarget] = useState<{
@@ -220,16 +219,6 @@ export default function App() {
     }
   }, [highRiskPixels.length, isLoadingHotspots]);
 
-  const handleToggleHighRiskLayer = useCallback(
-    (next: boolean) => {
-      setShowHighRiskLayer(next);
-      if (next) {
-        void ensureHighRiskPixelsLoaded();
-      }
-    },
-    [ensureHighRiskPixelsLoaded]
-  );
-
   const handleChangeGridMetric = useCallback(
     (metric: GridColorMetric) => {
       setGridMetric(metric);
@@ -281,7 +270,6 @@ export default function App() {
         setShowGridLayer(true);
       } else if (!activeShape) {
         setShowGridLayer(false);
-        setShowHighRiskLayer(false);
       }
       setFitRegionTrigger((n) => n + 1);
     },
@@ -523,11 +511,9 @@ export default function App() {
 
     if (isShapeNdviEligible) {
       setShowGridLayer(true);
-      setShowHighRiskLayer(false);
       setShowNdviLayer(false);
     } else {
       setShowGridLayer(false);
-      setShowHighRiskLayer(false);
       setShowNdviLayer(true);
     }
   }, [
@@ -721,9 +707,8 @@ export default function App() {
       setActiveShape(shape);
       setSelectedGridCell(null);
       setSelectedHotspotPixel(null);
-      // Keep territorial risk layers OFF while Step 1 checks Current NDVI greenness
+      // Keep territorial risk overlay OFF while Step 1 checks Current NDVI greenness
       setShowGridLayer(false);
-      setShowHighRiskLayer(false);
       setShowNdviLayer(true);
       void ensureHighRiskPixelsLoaded();
 
@@ -864,7 +849,6 @@ export default function App() {
     setDrawMode('none');
     if (selectedRegion === 'all') {
       setShowGridLayer(false);
-      setShowHighRiskLayer(false);
     }
   }, [selectedRegion]);
 
@@ -1306,8 +1290,9 @@ export default function App() {
             setSelectedGridCell(null);
             setPage('workbench');
             setSelectedRegion(px.region);
+            setGridMetric('max_risk');
             setShowGridLayer(true);
-            setShowHighRiskLayer(true);
+            void ensureHighRiskPixelsLoaded();
             setFocusTarget((prev) => ({
               lat: px.lat,
               lon: px.lon,
@@ -1440,8 +1425,6 @@ export default function App() {
                   isMobileSheetExpanded={isMobileSheetExpanded}
                   showGridLayer={showGridLayer}
                   onToggleGridLayer={handleToggleGridLayer}
-                  showHighRiskLayer={showHighRiskLayer}
-                  onToggleHighRiskLayer={handleToggleHighRiskLayer}
                   isLoadingGrid={isLoadingGrid}
                   isLoadingHotspots={isLoadingHotspots}
                   fitRegionTrigger={fitRegionTrigger}

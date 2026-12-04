@@ -89,8 +89,6 @@ interface InteractiveMapProps {
   isMobileSheetExpanded?: boolean;
   showGridLayer: boolean;
   onToggleGridLayer: (next: boolean) => void;
-  showHighRiskLayer: boolean;
-  onToggleHighRiskLayer: (next: boolean) => void;
   isLoadingGrid?: boolean;
   isLoadingHotspots?: boolean;
   fitRegionTrigger?: number;
@@ -197,8 +195,6 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   isMobileSheetExpanded = false,
   showGridLayer,
   onToggleGridLayer,
-  showHighRiskLayer,
-  onToggleHighRiskLayer,
   isLoadingGrid = false,
   isLoadingHotspots = false,
   fitRegionTrigger = 0,
@@ -239,7 +235,6 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   const canvasRendererRef = useRef<L.Canvas | null>(null);
   const uzBoundaryLayerRef = useRef<L.LayerGroup | null>(null);
   const territorialRiskOverlayRef = useRef<L.ImageOverlay | null>(null);
-  const territorialHotspotOverlayRef = useRef<L.ImageOverlay | null>(null);
   const cellsLayerRef = useRef<L.GeoJSON | null>(null);
   const ndviOverlayRef = useRef<L.ImageOverlay | null>(null);
   const declineOverlayRef = useRef<L.ImageOverlay | null>(null);
@@ -330,7 +325,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   }, [activeShape, shapeAnalysis, showGridLayer, selectedRegion, gridCells1Km]);
 
   const activeHotspotPixels = useMemo(() => {
-    if (!showHighRiskLayer) return [];
+    if (!showGridLayer || gridMetric !== 'max_risk') return [];
     const base = activeShape
       ? shapeAnalysis
         ? shapeAnalysis.highRiskPixels
@@ -339,7 +334,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
         ? highRiskPixels.filter((p) => p.region === selectedRegion)
         : highRiskPixels;
     return base.filter((p) => isPointInUzbekistan(p.lon, p.lat));
-  }, [showHighRiskLayer, activeShape, shapeAnalysis, selectedRegion, highRiskPixels]);
+  }, [showGridLayer, gridMetric, activeShape, shapeAnalysis, selectedRegion, highRiskPixels]);
 
   const activeGridCellsRef = useRef<RiskGridCell1Km[]>(activeGridCells);
   activeGridCellsRef.current = activeGridCells;
@@ -348,7 +343,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   const showTerritorialGridRef = useRef<boolean>(false);
   showTerritorialGridRef.current = showGridLayer && activeGridCells.length > 0;
   const showTerritorialHotspotsRef = useRef<boolean>(false);
-  showTerritorialHotspotsRef.current = showHighRiskLayer && activeHotspotPixels.length > 0;
+  showTerritorialHotspotsRef.current = showGridLayer && gridMetric === 'max_risk' && activeHotspotPixels.length > 0;
 
   const emitShape = (kind: 'box' | 'polygon', vertices: LatLngPoint[]) => {
     if (vertices.length < 3) return;
@@ -914,45 +909,6 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     shapeAnalysis?.highRiskPixels,
   ]);
 
-  // Render Smooth Territorial High-Tier Hotspot Zones (NO individual dots!)
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-
-    if (territorialHotspotOverlayRef.current) {
-      map.removeLayer(territorialHotspotOverlayRef.current);
-      territorialHotspotOverlayRef.current = null;
-    }
-
-    if (!showHighRiskLayer || activeHotspotPixels.length === 0) return;
-
-    const groupsToRender: HighRiskPixel[][] =
-      !activeShape && selectedRegion === 'all'
-        ? REGION_ORDER.map((r) => activeHotspotPixels.filter((p) => p.region === r)).filter(
-            (arr) => arr.length > 0
-          )
-        : [activeHotspotPixels];
-
-    const overlays: L.Layer[] = [];
-    for (const pxGroup of groupsToRender) {
-      const img = buildTerritorialHotspotImage(pxGroup, activeShape);
-      if (img) {
-        overlays.push(
-          L.imageOverlay(img.dataUrl, img.bounds, {
-            opacity: Math.min(1, mlLayerOpacity + 0.12),
-            interactive: false,
-            className: 'risk-area-overlay',
-          })
-        );
-      }
-    }
-
-    if (overlays.length > 0) {
-      const fg = L.layerGroup(overlays).addTo(map);
-      territorialHotspotOverlayRef.current = fg as unknown as L.ImageOverlay;
-    }
-  }, [showHighRiskLayer, activeHotspotPixels, activeShape, selectedRegion, mlLayerOpacity]);
-
   useEffect(() => {
     if (externalDrawMode !== undefined && externalDrawMode !== drawModeRef.current) {
       dragStartRef.current = null;
@@ -1290,10 +1246,12 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       : showNdviLayer && hasNdviForShape
         ? 'ndvi'
         : 'none';
-  const hasVisibleTerritory =
-    (showGridLayer &&
-      (activeGridCells.length > 0 || Boolean(activeShape && clientMlResult))) ||
-    (showHighRiskLayer && activeHotspotPixels.length > 0);
+  const hasVisibleTerritory = Boolean(
+    showGridLayer &&
+      (activeGridCells.length > 0 ||
+        Boolean(activeShape && clientMlResult) ||
+        (gridMetric === 'max_risk' && activeHotspotPixels.length > 0))
+  );
   const hasVisibleNdvi = Boolean(hasNdviForShape && showNdviLayer);
 
   const activeRiskMetric: 'cell_tier' | 'max_risk' =
@@ -1443,7 +1401,6 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                   onClick={() => {
                     onToggleNdviLayer?.(true);
                     onToggleGridLayer(false);
-                    onToggleHighRiskLayer(false);
                   }}
                   className={`px-2.5 py-1 font-medium transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
                     shapeOverlayMode === 'ndvi'
@@ -1464,7 +1421,6 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                   onClick={() => {
                     onToggleNdviLayer?.(false);
                     onToggleGridLayer(true);
-                    onToggleHighRiskLayer(false);
                   }}
                   className={`px-2.5 py-1 font-medium transition-colors whitespace-nowrap border-l border-slate-200 disabled:opacity-45 disabled:cursor-not-allowed ${
                     shapeOverlayMode === 'risk'
@@ -1479,7 +1435,6 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                   onClick={() => {
                     onToggleNdviLayer?.(false);
                     onToggleGridLayer(false);
-                    onToggleHighRiskLayer(false);
                   }}
                   className={`px-2.5 py-1 font-medium transition-colors whitespace-nowrap border-l border-slate-200 ${
                     shapeOverlayMode === 'none'
@@ -1563,16 +1518,6 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                   ))}
                 </div>
               )}
-
-              <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800 cursor-pointer whitespace-nowrap">
-                <input
-                  type="checkbox"
-                  checked={showHighRiskLayer}
-                  onChange={(e) => onToggleHighRiskLayer(e.target.checked)}
-                  className="rounded border-slate-300 text-red-600 focus:ring-red-600"
-                />
-                {t.highRiskHotspots}
-              </label>
             </>
           )}
 
@@ -1838,15 +1783,6 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                       className="w-4 h-4 rounded border-slate-300 text-emerald-700"
                     />
                   </label>
-                  <label className="flex items-center justify-between py-0.5 cursor-pointer">
-                    <span className="font-medium text-slate-800">{t.highRiskHotspots}</span>
-                    <input
-                      type="checkbox"
-                      checked={showHighRiskLayer}
-                      onChange={(e) => onToggleHighRiskLayer(e.target.checked)}
-                      className="w-4 h-4 rounded border-slate-300 text-red-600"
-                    />
-                  </label>
                 </div>
               )}
 
@@ -2106,7 +2042,6 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                   onClick={() => {
                     onToggleNdviLayer?.(true);
                     onToggleGridLayer(false);
-                    onToggleHighRiskLayer(false);
                   }}
                   className={`px-3.5 py-2 rounded-full font-semibold transition-colors whitespace-nowrap disabled:opacity-40 ${
                     shapeOverlayMode === 'ndvi'
@@ -2122,7 +2057,6 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                   onClick={() => {
                     onToggleNdviLayer?.(false);
                     onToggleGridLayer(true);
-                    onToggleHighRiskLayer(false);
                   }}
                   className={`px-3.5 py-2 rounded-full font-semibold transition-colors whitespace-nowrap disabled:opacity-40 ${
                     shapeOverlayMode === 'risk'
@@ -2137,7 +2071,6 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                   onClick={() => {
                     onToggleNdviLayer?.(false);
                     onToggleGridLayer(false);
-                    onToggleHighRiskLayer(false);
                   }}
                   className={`px-3.5 py-2 rounded-full font-semibold transition-colors whitespace-nowrap ${
                     shapeOverlayMode === 'none'
