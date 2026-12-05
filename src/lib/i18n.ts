@@ -47,6 +47,12 @@ export const translations = {
     clientMlDisclaimerTitle: 'NDVI-only mode outside the 6 atlas regions',
     clientMlDisclaimerBody:
       'Only Sentinel-2 NDVI is active here — the other 9 covariates (elevation, slope, aspect, land cover, tree cover 2000, settlement/cropland distances, protected areas) use training medians. High marks the relative top 10% of forested pixels (NDVI ≥ 0.45) inside this polygon, not an absolute deforestation probability.',
+    outsideUzR2Title: 'Outside Uzbekistan 30 m R2 coverage',
+    outsideUzR2Body:
+      'This polygon lies outside Uzbekistan (+30 km border buffer), so the 8 nationwide 30 m Cloudflare R2 terrain & land-cover layers have no raster data here. Only live Sentinel-2 NDVI is used; draw inside Uzbekistan to activate all 10 model features.',
+    r2ErrorFallbackTitle: 'NDVI-only fallback (R2 layers temporarily unavailable)',
+    r2ErrorFallbackBody:
+      'Could not load the 8 nationwide 30 m Cloudflare R2 covariate layers for this request, so terrain and cover covariates use training medians. High marks the relative top 10% of forested pixels (NDVI ≥ 0.45) inside this polygon.',
     atlasSourceBadge: '6-Region Atlas (Full 10-Feature Model)',
     meanMlScoreLabel: 'Mean Risk Score',
     scoredPixelsLabel: 'Forested Pixels (NDVI ≥ 0.45)',
@@ -350,6 +356,12 @@ export const translations = {
     clientMlDisclaimerTitle: '6 ta atlas hududidan tashqarida: faqat NDVI rejimi',
     clientMlDisclaimerBody:
       "Bu yerda faqat Sentinel-2 NDVI qo'llanilmoqda — qolgan 9 ta belgi (balandlik, qiyalik, ekspozitsiya, yer qoplami, treecover2000, aholi punkti va ekinzorlargacha masofa, muhofaza etiladigan hududlar) mediana bilan to'ldirilgan. Yuqori (High) daraja ushbu poligon ichidagi o'rmon piksellarining (NDVI ≥ 0.45) nisbiy eng yuqori 10% qismini ko'rsatadi — bu mutlaq yo'qotish ehtimolligi emas.",
+    outsideUzR2Title: "O'zbekiston 30 m R2 qamrovidan tashqarida",
+    outsideUzR2Body:
+      "Ushbu hudud O'zbekiston chegarasidan (+30 km bufer) tashqarida joylashgani sababli Cloudflare R2 dagi 8 ta 30 m relyef va yer qoplami qatlamlari bu yerda mavjud emas. Hozir faqat jonli Sentinel-2 NDVI qo'llanilmoqda; barcha 10 ta belgini ishga tushirish uchun O'zbekiston ichida shakl chizing.",
+    r2ErrorFallbackTitle: "Faqat NDVI rejimi (R2 qatlamlari vaqtincha yuklanmadi)",
+    r2ErrorFallbackBody:
+      "Ushbu so'rov uchun Cloudflare R2 dagi 8 ta 30 m fazoviy qatlamlarni yuklab bo'lmadi, shuning uchun relyef va yer qoplami belgilari mediana bilan to'ldirildi. Yuqori (High) daraja poligon ichidagi nisbiy top 10% o'rmon piksellarini ko'rsatadi.",
     atlasSourceBadge: "6 ta Hudud Atlasi (To'liq 10 Belgili Model)",
     meanMlScoreLabel: "O'rtacha Xavf Balli",
     scoredPixelsLabel: "O'rmon Piksellari (NDVI ≥ 0.45)",

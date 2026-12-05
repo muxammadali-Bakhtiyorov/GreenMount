@@ -56,7 +56,7 @@ import {
   serializeGrid1KmToGeoJson,
   serializeHighRiskPixelsToCsv,
 } from './lib/risk2030Data';
-import { fetchCogCovariatesForRaster } from './lib/cogCovariates';
+import { fetchCogCovariatesDetailed, type CogFallbackReason } from './lib/cogCovariates';
 import {
   scoreNdviRasterClientSide,
   type ClientMlRiskResult,
@@ -379,11 +379,13 @@ export default function App() {
   const gatedShapeAnalysis = isShapeNdviEligible ? shapeAnalysis : null;
 
   const [clientMlResult, setClientMlResult] = useState<ClientMlRiskResult | null>(null);
+  const [cogFallbackReason, setCogFallbackReason] = useState<CogFallbackReason | null>(null);
   const [isScoringCovariates, setIsScoringCovariates] = useState<boolean>(false);
 
   useEffect(() => {
     if (!activeShape || !isShapeNdviEligible || hasRegionOverlap || !ndviResult || ndviResult.status !== 'ok') {
       setClientMlResult(null);
+      setCogFallbackReason(null);
       setIsScoringCovariates(false);
       return;
     }
@@ -391,16 +393,27 @@ export default function App() {
     const controller = new AbortController();
     let cancelled = false;
     setIsScoringCovariates(true);
+    setCogFallbackReason(null);
 
-    fetchCogCovariatesForRaster(
+    fetchCogCovariatesDetailed(
       ndviResult.raster.bbox,
       ndviResult.raster.width,
       ndviResult.raster.height,
       controller.signal
     )
-      .then((covariates) => {
+      .then((res) => {
         if (cancelled) return;
-        setClientMlResult(scoreNdviRasterClientSide(ndviResult, activeShape, covariates));
+        if (res.status === 'ok') {
+          setCogFallbackReason(null);
+          setClientMlResult(scoreNdviRasterClientSide(ndviResult, activeShape, res.grid));
+        } else if (res.status === 'outside_coverage') {
+          setCogFallbackReason('outside_coverage');
+          setClientMlResult(scoreNdviRasterClientSide(ndviResult, activeShape, null));
+        } else {
+          console.warn('[GreenMount] R2 COG covariate load failed, falling back to NDVI-only:', res.message);
+          setCogFallbackReason('error');
+          setClientMlResult(scoreNdviRasterClientSide(ndviResult, activeShape, null));
+        }
       })
       .catch((err: unknown) => {
         const isAbort =
@@ -411,6 +424,7 @@ export default function App() {
             err.name === 'AbortError');
         if (isAbort) return;
         console.warn('[GreenMount] R2 COG covariate load failed, falling back to NDVI-only:', err);
+        setCogFallbackReason('error');
         setClientMlResult(scoreNdviRasterClientSide(ndviResult, activeShape, null));
       })
       .finally(() => {
@@ -474,6 +488,7 @@ export default function App() {
         hasRegionOverlap: false,
         source: 'client-ml',
         isRelativeFallback: clientMlResult.isRelativeFallback,
+        fallbackReason: clientMlResult.isRelativeFallback ? cogFallbackReason : null,
         meanRisk: clientMlResult.meanRisk,
         maxRisk: clientMlResult.maxRisk,
         scoredPixels: clientMlResult.scoredPixels,
@@ -512,6 +527,7 @@ export default function App() {
     shapeAnalysis,
     hasRegionOverlap,
     clientMlResult,
+    cogFallbackReason,
     ndviResult?.meta.regionLabel,
     selectedRegion,
     filteredGridCells,

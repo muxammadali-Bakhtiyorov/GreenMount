@@ -350,93 +350,19 @@ export function extractHotspotsFromAtlas(
 }
 
 /**
- * Nearest-neighbor + 2-opt TSP route builder for field inspection waypoints.
+ * Field inspection route builder ordered strictly by priority rank (#1 -> #2 -> ...),
+ * so waypoint order on the map, sidebar list, and GPS exports use a single unified number.
  */
 export function buildFieldRoute(hotspots: LocalizedHotspot[]): FieldRouteResult {
-  if (hotspots.length <= 1) {
+  const waypoints = [...hotspots].sort((a, b) => a.rank - b.rank);
+  if (waypoints.length <= 1) {
     return {
-      waypoints: [...hotspots],
+      waypoints,
       legDistancesKm: [],
       totalDistanceKm: 0,
     };
   }
 
-  // Start at the hotspot closest to settlement access (if known) else westernmost stop
-  let startIdx = 0;
-  let bestStartScore = Infinity;
-  for (let i = 0; i < hotspots.length; i++) {
-    const ds = hotspots[i].distSettlementM;
-    const score = ds !== undefined ? ds : hotspots[i].centerLon * 1000;
-    if (score < bestStartScore) {
-      bestStartScore = score;
-      startIdx = i;
-    }
-  }
-
-  const remaining = new Set<number>(hotspots.map((_, i) => i));
-  const order: number[] = [startIdx];
-  remaining.delete(startIdx);
-
-  while (remaining.size > 0) {
-    const prev = hotspots[order[order.length - 1]];
-    let nearest = -1;
-    let bestD = Infinity;
-    for (const idx of remaining) {
-      const d = haversineDistanceKm(
-        prev.centerLat,
-        prev.centerLon,
-        hotspots[idx].centerLat,
-        hotspots[idx].centerLon
-      );
-      if (d < bestD) {
-        bestD = d;
-        nearest = idx;
-      }
-    }
-    if (nearest === -1) break;
-    order.push(nearest);
-    remaining.delete(nearest);
-  }
-
-  // 2-opt improvement (keep start fixed)
-  const distBetween = (aIdx: number, bIdx: number) =>
-    haversineDistanceKm(
-      hotspots[aIdx].centerLat,
-      hotspots[aIdx].centerLon,
-      hotspots[bIdx].centerLat,
-      hotspots[bIdx].centerLon
-    );
-
-  let improved = true;
-  let passes = 0;
-  while (improved && passes < 20) {
-    improved = false;
-    passes++;
-    for (let i = 1; i < order.length - 1; i++) {
-      for (let j = i + 1; j < order.length; j++) {
-        const before =
-          distBetween(order[i - 1], order[i]) +
-          (j + 1 < order.length ? distBetween(order[j], order[j + 1]) : 0);
-        const after =
-          distBetween(order[i - 1], order[j]) +
-          (j + 1 < order.length ? distBetween(order[i], order[j + 1]) : 0);
-        if (after + 1e-4 < before) {
-          let lo = i;
-          let hi = j;
-          while (lo < hi) {
-            const tmp = order[lo];
-            order[lo] = order[hi];
-            order[hi] = tmp;
-            lo++;
-            hi--;
-          }
-          improved = true;
-        }
-      }
-    }
-  }
-
-  const waypoints = order.map((idx) => hotspots[idx]);
   const legDistancesKm: number[] = [];
   let totalDistanceKm = 0;
   for (let i = 1; i < waypoints.length; i++) {
@@ -466,9 +392,9 @@ function escapeXml(str: string): string {
     .replace(/'/g, '&apos;');
 }
 
-function formatHotspotDescription(h: LocalizedHotspot, stopNumber: number): string {
+function formatHotspotDescription(h: LocalizedHotspot): string {
   const parts = [
-    `Stop #${stopNumber} (Hotspot #${h.rank})`,
+    `Hotspot #${h.rank}`,
     `Tier: ${h.dominantTier}`,
     `Peak Risk: ${h.peakRisk.toFixed(3)} (Mean ${h.meanRisk.toFixed(3)})`,
     `Area: ~${h.estimatedAreaHa.toFixed(2)} ha (${h.pixelCount} px)`,
@@ -488,22 +414,20 @@ export function serializeFieldRouteToGpx(route: FieldRouteResult, areaName: stri
   const nowIso = new Date().toISOString();
 
   const wpts = route.waypoints
-    .map((h, idx) => {
-      const stopNo = idx + 1;
+    .map((h) => {
       const eleTag = h.elevationM !== undefined ? `<ele>${h.elevationM}</ele>` : '';
       return `  <wpt lat="${h.centerLat}" lon="${h.centerLon}">
-    ${eleTag}<name>GM-${stopNo} (Rank #${h.rank} ${h.dominantTier})</name>
-    <desc>${escapeXml(formatHotspotDescription(h, stopNo))}</desc>
+    ${eleTag}<name>GM-${h.rank} (${h.dominantTier})</name>
+    <desc>${escapeXml(formatHotspotDescription(h))}</desc>
   </wpt>`;
     })
     .join('\n');
 
   const rtePts = route.waypoints
-    .map((h, idx) => {
-      const stopNo = idx + 1;
+    .map((h) => {
       const eleTag = h.elevationM !== undefined ? `<ele>${h.elevationM}</ele>` : '';
       return `    <rtept lat="${h.centerLat}" lon="${h.centerLon}">
-      ${eleTag}<name>Stop ${stopNo}</name>
+      ${eleTag}<name>#${h.rank}</name>
     </rtept>`;
     })
     .join('\n');
@@ -512,7 +436,7 @@ export function serializeFieldRouteToGpx(route: FieldRouteResult, areaName: stri
 <gpx version="1.1" creator="GreenMount" xmlns="http://www.topografix.com/GPX/1/1">
   <metadata>
     <name>${cleanName}</name>
-    <desc>Optimized field inspection route (${route.waypoints.length} hotspots, ${route.totalDistanceKm.toFixed(2)} km)</desc>
+    <desc>Priority field inspection route (${route.waypoints.length} hotspots, ${route.totalDistanceKm.toFixed(2)} km)</desc>
     <time>${nowIso}</time>
   </metadata>
 ${wpts}
@@ -526,12 +450,11 @@ ${rtePts}
 export function serializeFieldRouteToKml(route: FieldRouteResult, areaName: string): string {
   const cleanName = escapeXml(areaName || 'GreenMount Field Check');
   const placemarks = route.waypoints
-    .map((h, idx) => {
-      const stopNo = idx + 1;
+    .map((h) => {
       const alt = h.elevationM ?? 0;
       return `    <Placemark>
-      <name>Stop ${stopNo} · Rank #${h.rank} (${h.dominantTier})</name>
-      <description>${escapeXml(formatHotspotDescription(h, stopNo))}</description>
+      <name>#${h.rank} (${h.dominantTier})</name>
+      <description>${escapeXml(formatHotspotDescription(h))}</description>
       <Point>
         <coordinates>${h.centerLon},${h.centerLat},${alt}</coordinates>
       </Point>
@@ -568,15 +491,14 @@ ${placemarks}
 }
 
 export function serializeFieldRouteToGeoJson(route: FieldRouteResult, areaName: string): string {
-  const features: Array<Record<string, unknown>> = route.waypoints.map((h, idx) => ({
+  const features: Array<Record<string, unknown>> = route.waypoints.map((h) => ({
     type: 'Feature',
     geometry: {
       type: 'Point',
       coordinates: [h.centerLon, h.centerLat],
     },
     properties: {
-      stop_order: idx + 1,
-      hotspot_rank: h.rank,
+      rank: h.rank,
       dominant_tier: h.dominantTier,
       peak_risk: h.peakRisk,
       mean_risk: h.meanRisk,

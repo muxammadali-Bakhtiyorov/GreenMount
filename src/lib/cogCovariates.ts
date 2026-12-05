@@ -132,18 +132,32 @@ async function readCogBandWithRetry(
   }
 }
 
-export async function fetchCogCovariatesForRaster(
+export type CogFallbackReason = 'outside_coverage' | 'error';
+
+export type CogCovariateFetchResult =
+  | { status: 'ok'; grid: CogCovariateGrid }
+  | { status: 'outside_coverage' }
+  | { status: 'error'; message: string };
+
+export async function fetchCogCovariatesDetailed(
   bbox: [number, number, number, number],
   width: number,
   height: number,
   signal?: AbortSignal
-): Promise<CogCovariateGrid | null> {
-  if (width <= 0 || height <= 0) return null;
-  if (!isCogCovariatesConfigured() || !intersectsUzCogCoverage(bbox)) {
-    return null;
+): Promise<CogCovariateFetchResult> {
+  if (width <= 0 || height <= 0) {
+    return { status: 'error', message: 'Invalid raster dimensions' };
+  }
+  if (!isCogCovariatesConfigured()) {
+    return { status: 'error', message: 'R2 COG base URL is not configured' };
+  }
+  if (!intersectsUzCogCoverage(bbox)) {
+    return { status: 'outside_coverage' };
   }
   const urls = getCogBandUrls();
-  if (!urls) return null;
+  if (!urls) {
+    return { status: 'error', message: 'R2 COG band URLs unavailable' };
+  }
 
   if (signal?.aborted) {
     throw new DOMException('Aborted', 'AbortError');
@@ -152,13 +166,30 @@ export async function fetchCogCovariatesForRaster(
   const expectedLength = width * height;
   const bandKeys = Object.keys(COG_BAND_SPECS) as CogBandKey[];
 
-  const entries = await Promise.all(
-    bandKeys.map(async (key) => {
-      const spec = COG_BAND_SPECS[key];
-      const bandData = await readCogBandWithRetry(urls[key], bbox, width, height, spec.nodata);
-      return [key, normalizeBandArray(bandData, spec.nodata, expectedLength)] as const;
-    })
-  );
+  let entries: (readonly [CogBandKey, Float32Array])[];
+  try {
+    entries = await Promise.all(
+      bandKeys.map(async (key) => {
+        const spec = COG_BAND_SPECS[key];
+        const bandData = await readCogBandWithRetry(urls[key], bbox, width, height, spec.nodata);
+        return [key, normalizeBandArray(bandData, spec.nodata, expectedLength)] as const;
+      })
+    );
+  } catch (err: unknown) {
+    const isAbort =
+      signal?.aborted ||
+      (err instanceof Error && err.name === 'AbortError') ||
+      (typeof DOMException !== 'undefined' &&
+        err instanceof DOMException &&
+        err.name === 'AbortError');
+    if (isAbort) {
+      throw err;
+    }
+    return {
+      status: 'error',
+      message: err instanceof Error ? err.message : 'Failed to read R2 COG covariates',
+    };
+  }
 
   if (signal?.aborted) {
     throw new DOMException('Aborted', 'AbortError');
@@ -175,21 +206,34 @@ export async function fetchCogCovariatesForRaster(
     }
   }
   if (!hasAnyValid) {
-    return null;
+    return { status: 'outside_coverage' };
   }
 
   return {
-    width,
-    height,
-    bbox,
-    elevation: byKey.elevation,
-    slope: byKey.slope,
-    aspect: byKey.aspect,
-    treecover2000: byKey.treecover2000,
-    protected_flag: byKey.protected_flag,
-    landcover: byKey.landcover,
-    dist_settlement_m: byKey.dist_settlement_m,
-    dist_cropland_m: byKey.dist_cropland_m,
-    qiyalikThresholdDeg: QIYALIK_SLOPE_THRESHOLD_DEG,
+    status: 'ok',
+    grid: {
+      width,
+      height,
+      bbox,
+      elevation: byKey.elevation,
+      slope: byKey.slope,
+      aspect: byKey.aspect,
+      treecover2000: byKey.treecover2000,
+      protected_flag: byKey.protected_flag,
+      landcover: byKey.landcover,
+      dist_settlement_m: byKey.dist_settlement_m,
+      dist_cropland_m: byKey.dist_cropland_m,
+      qiyalikThresholdDeg: QIYALIK_SLOPE_THRESHOLD_DEG,
+    },
   };
+}
+
+export async function fetchCogCovariatesForRaster(
+  bbox: [number, number, number, number],
+  width: number,
+  height: number,
+  signal?: AbortSignal
+): Promise<CogCovariateGrid | null> {
+  const result = await fetchCogCovariatesDetailed(bbox, width, height, signal);
+  return result.status === 'ok' ? result.grid : null;
 }

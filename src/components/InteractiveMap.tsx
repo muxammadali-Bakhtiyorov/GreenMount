@@ -1152,10 +1152,10 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       }
     };
 
-    waypoints.forEach((hs, idx) => {
+    waypoints.forEach((hs) => {
       const isSelected = hs.id === selectedHotspotId;
       if (!showFieldRoute && !isSelected) return;
-      const stopNo = idx + 1;
+      const rankNo = hs.rank;
       const bg =
         hs.dominantTier === 'High'
           ? isSelected
@@ -1168,7 +1168,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
 
       const icon = L.divIcon({
         className: 'greenmount-hotspot-marker',
-        html: `<div style="width:${size}px;height:${size}px;border-radius:9999px;background:${bg};color:#ffffff;border:2px solid #ffffff;box-shadow:0 1px 4px rgba(15,23,42,0.45);display:flex;align-items:center;justify-content:center;font-family:'JetBrains Mono',monospace;font-size:11px;font-weight:700;">${stopNo}</div>`,
+        html: `<div style="width:${size}px;height:${size}px;border-radius:9999px;background:${bg};color:#ffffff;border:2px solid #ffffff;box-shadow:0 1px 4px rgba(15,23,42,0.45);display:flex;align-items:center;justify-content:center;font-family:'JetBrains Mono',monospace;font-size:11px;font-weight:700;">${rankNo}</div>`,
         iconSize: [size, size],
         iconAnchor: [size / 2, size / 2],
       });
@@ -1185,8 +1185,8 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
           : '';
 
       const popupHtml = `<div style="font-family:'DM Sans',sans-serif;font-size:12px;padding:8px 10px;min-width:215px;color:#0f172a;">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid #e2e8f0;padding-bottom:5px;margin-bottom:5px;">
-          <span style="font-weight:700;color:#0f172a;">#${stopNo} · Rank #${hs.rank}</span>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid #e2e8f0;padding-bottom:5px;padding-right:18px;margin-bottom:5px;">
+          <span style="font-weight:700;color:#0f172a;">Hotspot #${rankNo}</span>
           <span style="font-weight:700;color:${bg};">${hs.dominantTier}</span>
         </div>
         <div style="font-size:11.5px;line-height:1.55;color:#334155;">

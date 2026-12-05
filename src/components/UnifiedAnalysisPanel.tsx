@@ -18,6 +18,7 @@ import {
   ShieldAlert,
   X,
 } from 'lucide-react';
+import type { CogFallbackReason } from '../lib/cogCovariates';
 import type { FieldRouteResult, HotspotCauseHint, LocalizedHotspot } from '../lib/hotspotClusters';
 import { translations, type Language } from '../lib/i18n';
 import { TIER_COLORS } from '../lib/risk2030Data';
@@ -35,6 +36,7 @@ export interface UnifiedRiskSummary {
   hasRegionOverlap: boolean;
   source: 'atlas' | 'client-ml';
   isRelativeFallback?: boolean;
+  fallbackReason?: CogFallbackReason | null;
   meanRisk?: number;
   maxRisk?: number;
   scoredPixels?: number;
@@ -647,8 +649,20 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                     >
                       <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
                       <div className="space-y-0.5">
-                        <div className="font-semibold">{t.clientMlDisclaimerTitle}</div>
-                        <p className="text-amber-900/90">{t.clientMlDisclaimerBody}</p>
+                        <div className="font-semibold">
+                          {riskSummary.fallbackReason === 'outside_coverage'
+                            ? t.outsideUzR2Title
+                            : riskSummary.fallbackReason === 'error'
+                              ? t.r2ErrorFallbackTitle
+                              : t.clientMlDisclaimerTitle}
+                        </div>
+                        <p className="text-amber-900/90">
+                          {riskSummary.fallbackReason === 'outside_coverage'
+                            ? t.outsideUzR2Body
+                            : riskSummary.fallbackReason === 'error'
+                              ? t.r2ErrorFallbackBody
+                              : t.clientMlDisclaimerBody}
+                        </p>
                       </div>
                     </div>
                   )}
