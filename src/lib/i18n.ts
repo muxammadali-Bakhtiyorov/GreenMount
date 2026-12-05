@@ -38,10 +38,13 @@ export const translations = {
       'Not enough dense forest/woodland cover (NDVI < 0.45) — 2025→2030 loss risk forecasting applies only to vegetated woodland/forest areas.',
     outsideRegionsBlockedMsg:
       '2025→2030 ML risk forecast is running client-side across Uzbekistan.',
-    clientMlSourceBadge: 'Client-Side ML Engine (Median-Imputed Covariates)',
-    atlasSourceBadge: '6-Region Atlas (Full Terrain & Distance Covariates)',
-    meanMlScoreLabel: 'Mean ML Risk Score',
-    scoredPixelsLabel: 'Scored Pixels',
+    clientMlSourceBadge: 'NDVI-Only Fallback (Relative Within-Area Ranking)',
+    clientMlDisclaimerTitle: 'NDVI-only mode outside the 6 atlas regions',
+    clientMlDisclaimerBody:
+      'Only Sentinel-2 NDVI is active here — the other 9 covariates (elevation, slope, aspect, land cover, tree cover 2000, settlement/cropland distances, protected areas) use training medians. High marks the relative top 10% of forested pixels (NDVI ≥ 0.45) inside this polygon, not an absolute deforestation probability.',
+    atlasSourceBadge: '6-Region Atlas (Full 10-Feature Model)',
+    meanMlScoreLabel: 'Mean Fallback Score',
+    scoredPixelsLabel: 'Forested Pixels (NDVI ≥ 0.45)',
     ndviErrorGateMsg: 'Complete the Current NDVI check above to unlock the 2025→2030 risk forecast.',
     retryNdviCheck: 'Retry NDVI Check',
     adjustNdviWindow: 'NDVI Window & Charts',
@@ -216,9 +219,9 @@ export const translations = {
       'risk_score is a within-region risk ranking (higher = riskier). Compare pixels and 1 km cells within the same region only — it is NOT a probability. Use tier (Low, Medium, Elevated, High — where High is the top 10% risk in each region) to prioritize field checks. Any indicative baseline rate (indicative_loss_share) is a historical baseline rate only, not a precise forecast.',
     guideSec2Body2:
       'Validation on a held-out region never used in training (baysun): PR-AUC 0.451 vs 0.067 coin-flip baseline, ROC-AUC 0.882 (development unseen regions PR-AUC ~0.27). Important: 2025→2030 scores are unverified until 2030 imagery exists.',
-    guideSec3Title: '03. Live Sentinel-2 NDVI & Custom ROI Scoring',
+    guideSec3Title: '03. Live Sentinel-2 NDVI & Fallback Ranking Outside Atlas Regions',
     guideSec3Body:
-      'In addition to the precomputed 2025→2030 1 km grid and High-tier hotspot layers, you can draw any rectangle or polygon up to 200 km² to run Current NDVI analysis (cloud-masked Sentinel-2 L2A composite, 6 vegetation classes in hectares, scene time series, GeoTIFF exports) or live 30 m GEE pixel scoring.',
+      'In addition to the precomputed 2025→2030 1 km grid and High-tier hotspot layers across the 6 atlas regions, you can draw any rectangle or polygon to run live Sentinel-2 NDVI screening (cloud-masked composite, 6 vegetation classes in hectares, scene time series, GeoTIFF exports). Outside the 6 atlas regions, the client-side fallback currently uses Sentinel-2 NDVI only (median-imputing the remaining 9 covariates) and ranks the relative top 10% of forested pixels (NDVI ≥ 0.45) within the drawn area.',
     sharedMapNote:
       'Note: Both the 2025→2030 Risk Atlas and Current NDVI share the same interactive map and Sentinel-2 imagery engine.',
     allRegions: 'All Regions',
@@ -291,10 +294,13 @@ export const translations = {
       "Zich o'rmon/butazor qoplami yetarli emas (NDVI < 0.45) — 2025→2030 yo'qotish xavfi bashorati faqat o'simlik/o'rmon bilan qoplangan hududlar uchun qo'llaniladi.",
     outsideRegionsBlockedMsg:
       "2025→2030 ML xavf bashorati O'zbekiston bo'ylab brauzerda ishlamoqda.",
-    clientMlSourceBadge: "Brauzer ML Dvigateli (Mediana bilan to'ldirilgan)",
-    atlasSourceBadge: "6 ta Hudud Atlasi (To'liq Relyef va Masofa)",
-    meanMlScoreLabel: "O'rtacha ML Xavf Balli",
-    scoredPixelsLabel: 'Baholangan Piksellar',
+    clientMlSourceBadge: "Faqat NDVI Rejimi (Hudud Ichidagi Nisbiy Reyting)",
+    clientMlDisclaimerTitle: '6 ta atlas hududidan tashqarida: faqat NDVI rejimi',
+    clientMlDisclaimerBody:
+      "Bu yerda faqat Sentinel-2 NDVI qo'llanilmoqda — qolgan 9 ta belgi (balandlik, qiyalik, ekspozitsiya, yer qoplami, treecover2000, aholi punkti va ekinzorlargacha masofa, muhofaza etiladigan hududlar) mediana bilan to'ldirilgan. Yuqori (High) daraja ushbu poligon ichidagi o'rmon piksellarining (NDVI ≥ 0.45) nisbiy eng yuqori 10% qismini ko'rsatadi — bu mutlaq yo'qotish ehtimolligi emas.",
+    atlasSourceBadge: "6 ta Hudud Atlasi (To'liq 10 Belgili Model)",
+    meanMlScoreLabel: "O'rtacha Fallback Balli",
+    scoredPixelsLabel: "O'rmon Piksellari (NDVI ≥ 0.45)",
     ndviErrorGateMsg: "2025→2030 xavf bashoratini ochish uchun yuqoridagi NDVI tekshiruvini yakunlang.",
     retryNdviCheck: 'NDVI Tekshiruvini Qayta Boshlash',
     adjustNdviWindow: 'NDVI Oralig‘i va Grafiklar',
@@ -473,9 +479,9 @@ export const translations = {
       "risk_score — hudud ichidagi xavf reytingi (yuqori = xavfliroq). Piksellar va 1 km kataklarni faqat bir hudud ichida solishtiring — bu ehtimollik EMAS. Dala tekshiruvlarini rejalashtirish uchun tier (Low, Medium, Elevated, High — High har bir hududdagi eng yuqori 10%) dan foydalaning. indicative_loss_share faqat bazaviy ko'rsatkich bo'lib, aniq prognoz emas.",
     guideSec2Body2:
       "O'qitishda ishlatilmagan baysun hududida tekshirilgan: PR-AUC 0.451 (0.067 bazaviy darajaga nisbatan), ROC-AUC 0.882 (rivojlantirish hududlarida PR-AUC ~0.27). Muhim: 2025→2030 ballari 2030-yilgi tasvirlar chiqmaguncha tasdiqlanmagan.",
-    guideSec3Title: '03. Jonli Sentinel-2 NDVI va Maxsus ROI',
+    guideSec3Title: "03. Jonli Sentinel-2 NDVI va Atlasdan Tashqari Nisbiy Baholash",
     guideSec3Body:
-      "Tayyor 2025→2030 1 km tarmoq va Yuqori xavf qatlamlaridan tashqari, 200 km² gacha bo'lgan hudud chizib Joriy NDVI tahlilini yoki jonli 30 m GEE piksel baholashini ishga tushirishingiz mumkin.",
+      "6 ta hududdagi tayyor 2025→2030 1 km tarmoq va Yuqori xavf qatlamlaridan tashqari, istalgan to'rtburchak yoki ko'pburchak chizib jonli Sentinel-2 NDVI tahlilini ishga tushirishingiz mumkin. 6 ta atlas hududidan tashqarida brauzer modeli hozircha faqat Sentinel-2 NDVI ga tayanadi (qolgan 9 ta belgi mediana bilan to'ldiriladi) va hudud ichidagi o'rmon piksellarining (NDVI ≥ 0.45) nisbiy eng yuqori 10% qismini ajratib ko'rsatadi.",
     sharedMapNote:
       "Eslatma: 2025→2030 Xavf Atlasi va Joriy NDVI rejimlari bir xil interaktiv xarita va Sentinel-2 dvigatelidan foydalanadi.",
     allRegions: 'Barcha Hududlar',

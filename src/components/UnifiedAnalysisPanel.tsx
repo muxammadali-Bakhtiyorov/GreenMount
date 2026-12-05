@@ -531,6 +531,19 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                       : t.clientMlSourceBadge}
                   </div>
 
+                  {riskSummary.source === 'client-ml' && (
+                    <div
+                      role="note"
+                      className="p-2.5 rounded bg-amber-50 border border-amber-200 text-[11px] text-amber-950 flex items-start gap-2 leading-relaxed"
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                      <div className="space-y-0.5">
+                        <div className="font-semibold">{t.clientMlDisclaimerTitle}</div>
+                        <p className="text-amber-900/90">{t.clientMlDisclaimerBody}</p>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-2 gap-2.5">
                     <div className="p-3 rounded bg-slate-50 border border-slate-200">
                       <div className="text-[11px] text-slate-500">{t.overallRiskLevel}</div>

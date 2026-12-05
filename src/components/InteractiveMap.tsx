@@ -21,7 +21,6 @@ import {
   createBoxVertices,
   getBboxFromVertices,
   MAX_AREA_KM2,
-  RISK_COLORS,
   WARN_AREA_KM2,
 } from '../lib/predictions';
 import {
@@ -37,11 +36,9 @@ import {
 import { isPointInUzbekistan } from '../lib/uzBoundary';
 import type { ClientMlRiskResult } from '../lib/mlModel2030';
 import type {
-  ChoroplethCellFeature,
   DrawnShape,
   GuardrailEvaluation,
   LatLngPoint,
-  PredictionRecord,
 } from '../types/deforestation';
 import { NDVI_LEGEND_ITEMS, type AppMode, type NdviAnalyzeResult } from '../types/ndvi';
 import type {
@@ -95,18 +92,13 @@ interface InteractiveMapProps {
   focusTarget?: { lat: number; lon: number; zoom?: number; trigger: number } | null;
   onSelectGridCell?: (cell: RiskGridCell1Km) => void;
   onSelectHighRiskPixel?: (pixel: HighRiskPixel) => void;
-  // Optional fallback custom 30 m ROI & NDVI layers
-  records: PredictionRecord[];
-  cells: ChoroplethCellFeature[];
+  // Live Sentinel-2 NDVI & drawn ROI shape props
   ndviResult?: NdviAnalyzeResult | null;
   isNdviAnalyzing?: boolean;
   activeShape: DrawnShape | null;
   guardrail: GuardrailEvaluation | null;
-  showMlLayer: boolean;
   showNdviLayer?: boolean;
   showDeclineLayer?: boolean;
-  isPredicting: boolean;
-  fitBoundsTrigger: number;
   fitShapeTrigger?: number;
   initialViewport?: MapViewport;
   onViewportChange?: (vp: MapViewport) => void;
@@ -116,11 +108,9 @@ interface InteractiveMapProps {
   onToggleUzBoundary?: (next: boolean) => void;
   externalDrawMode?: DrawMode;
   onDrawModeChange?: (next: DrawMode) => void;
-  onToggleMlLayer: (next: boolean) => void;
   onToggleNdviLayer?: (next: boolean) => void;
   onShapeDrawn: (shape: DrawnShape) => void;
   onClearShape: () => void;
-  onSelectRecord: (record: PredictionRecord) => void;
 }
 
 function deduplicateVertices(pts: LatLngPoint[]): LatLngPoint[] {
@@ -134,20 +124,6 @@ function deduplicateVertices(pts: LatLngPoint[]): LatLngPoint[] {
   return out;
 }
 
-function buildCellPopupHtml(cell: ChoroplethCellFeature): string {
-  const p = cell.properties;
-  const color = RISK_COLORS[p.risk_level] ?? '#64748b';
-  return `<div style="font-family:'DM Sans',sans-serif; font-size:12px; padding:10px 12px; min-width:210px; color:#0f172a;">
-    <div style="display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid #e2e8f0; padding-bottom:6px; margin-bottom:6px;">
-      <span style="font-weight:700; color:${color};">${p.risk_level} Risk Cell (30 m ROI)</span>
-    </div>
-    <div class="font-mono" style="font-size:11.5px; line-height:1.65;">
-      <div>risk_score: <strong>${p.risk_score.toFixed(1)}</strong></div>
-      <div>n_pixels: <strong>${p.n_pixels}</strong></div>
-      <div>share_high: <strong>${(p.share_high * 100).toFixed(1)}%</strong> (${p.share_high.toFixed(3)})</div>
-    </div>
-  </div>`;
-}
 
 function build1KmGridPopupHtml(cell: RiskGridCell1Km, lang: Language): string {
   const meta = REGION_META[cell.region];
@@ -201,17 +177,12 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   focusTarget = null,
   onSelectGridCell,
   onSelectHighRiskPixel,
-  records,
-  cells,
   ndviResult = null,
   isNdviAnalyzing = false,
   activeShape,
   guardrail,
-  showMlLayer,
   showNdviLayer = true,
   showDeclineLayer = true,
-  isPredicting,
-  fitBoundsTrigger,
   fitShapeTrigger = 0,
   initialViewport,
   onViewportChange,
@@ -221,11 +192,9 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   onToggleUzBoundary,
   externalDrawMode,
   onDrawModeChange,
-  onToggleMlLayer,
   onToggleNdviLayer,
   onShapeDrawn,
   onClearShape,
-  onSelectRecord,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -235,7 +204,6 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   const canvasRendererRef = useRef<L.Canvas | null>(null);
   const uzBoundaryLayerRef = useRef<L.LayerGroup | null>(null);
   const territorialRiskOverlayRef = useRef<L.ImageOverlay | null>(null);
-  const cellsLayerRef = useRef<L.GeoJSON | null>(null);
   const ndviOverlayRef = useRef<L.ImageOverlay | null>(null);
   const declineOverlayRef = useRef<L.ImageOverlay | null>(null);
   const shapeLayerRef = useRef<L.LayerGroup | null>(null);
@@ -282,12 +250,8 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   drawModeRef.current = drawMode;
   const draftPointsRef = useRef<LatLngPoint[]>(draftPoints);
   draftPointsRef.current = draftPoints;
-  const recordsRef = useRef<PredictionRecord[]>(records);
-  recordsRef.current = records;
   const onShapeDrawnRef = useRef(onShapeDrawn);
   onShapeDrawnRef.current = onShapeDrawn;
-  const onSelectRecordRef = useRef(onSelectRecord);
-  onSelectRecordRef.current = onSelectRecord;
   const onSelectGridCellRef = useRef(onSelectGridCell);
   onSelectGridCellRef.current = onSelectGridCell;
   const onSelectHighRiskPixelRef = useRef(onSelectHighRiskPixel);
@@ -303,7 +267,6 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     active: boolean;
   } | null>(null);
   const boxAwaitingSecondCornerRef = useRef<boolean>(false);
-  const lastFitTriggerRef = useRef<number>(0);
   const lastFitShapeTriggerRef = useRef<number>(0);
   const lastFitRegionTriggerRef = useRef<number>(0);
   const lastFocusTriggerRef = useRef<number>(0);
@@ -935,27 +898,6 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     );
   }, [fitShapeTrigger, activeShape]);
 
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || fitBoundsTrigger === 0 || fitBoundsTrigger === lastFitTriggerRef.current) {
-      return;
-    }
-    if (cellsLayerRef.current && cells.length > 0) {
-      lastFitTriggerRef.current = fitBoundsTrigger;
-      try {
-        map.fitBounds(cellsLayerRef.current.getBounds(), { padding: [36, 36], maxZoom: 14 });
-      } catch {
-        // Ignore bounds error
-      }
-      return;
-    }
-    if (records.length > 0) {
-      lastFitTriggerRef.current = fitBoundsTrigger;
-      const latlngs = records.map((r) => [r.lat, r.lon] as [number, number]);
-      map.fitBounds(L.latLngBounds(latlngs), { padding: [36, 36], maxZoom: 14 });
-    }
-  }, [fitBoundsTrigger, cells, records]);
-
   // Render committed ROI outline
   useEffect(() => {
     const group = shapeLayerRef.current;
@@ -1058,66 +1000,6 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     }
   }, [drawMode, draftPoints, hoverPoint]);
 
-  // Render optional live 30 m ROI cells if user ran GEE fallback
-  useEffect(() => {
-    const map = mapRef.current;
-    const renderer = canvasRendererRef.current;
-    if (!map || !renderer) return;
-
-    if (cellsLayerRef.current) {
-      map.removeLayer(cellsLayerRef.current);
-      cellsLayerRef.current = null;
-    }
-
-    if (!showMlLayer || cells.length === 0) return;
-
-    const geojsonLayer = L.geoJSON(
-      {
-        type: 'FeatureCollection',
-        features: cells,
-      } as GeoJSON.GeoJsonObject,
-      {
-        style: (feat) => {
-          const level = feat?.properties?.risk_level as ChoroplethCellFeature['properties']['risk_level'];
-          return {
-            renderer,
-            fillColor: RISK_COLORS[level] ?? '#9ca3af',
-            color: '#0f172a',
-            weight: 0.4,
-            opacity: Math.min(0.8, mlLayerOpacity),
-            fillOpacity: mlLayerOpacity * 0.75,
-          };
-        },
-        onEachFeature: (feat, layer) => {
-          const cell = feat as unknown as ChoroplethCellFeature;
-          layer.bindPopup(() => buildCellPopupHtml(cell), { maxWidth: 280 });
-          layer.on('click', () => {
-            if (drawModeRef.current !== 'none') return;
-            const recs = recordsRef.current;
-            if (recs.length === 0) return;
-            const ring = cell.geometry.coordinates[0] ?? [];
-            if (ring.length === 0) return;
-            const cLon = (ring[0][0] + ring[2][0]) / 2;
-            const cLat = (ring[0][1] + ring[2][1]) / 2;
-            let nearest = recs[0];
-            let bestD2 = Infinity;
-            for (let i = 0; i < recs.length; i++) {
-              const dLon = recs[i].lon - cLon;
-              const dLat = recs[i].lat - cLat;
-              const d2 = dLon * dLon + dLat * dLat;
-              if (d2 < bestD2) {
-                bestD2 = d2;
-                nearest = recs[i];
-              }
-            }
-            onSelectRecordRef.current(nearest);
-          });
-        },
-      }
-    ).addTo(map);
-
-    cellsLayerRef.current = geojsonLayer;
-  }, [cells, showMlLayer, mlLayerOpacity]);
 
   // Render Live NDVI & Decline Raster Overlays whenever ndviResult is present & showNdviLayer is ON
   useEffect(() => {
@@ -1521,19 +1403,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
             </>
           )}
 
-          {cells.length > 0 && (
-            <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800 cursor-pointer whitespace-nowrap">
-              <input
-                type="checkbox"
-                checked={showMlLayer}
-                onChange={(e) => onToggleMlLayer(e.target.checked)}
-                className="rounded border-slate-300 text-sky-700 focus:ring-sky-600"
-              />
-              ROI 30 m
-            </label>
-          )}
-
-          {(hasVisibleTerritory || (cells.length > 0 && showMlLayer)) && (
+          {hasVisibleTerritory && (
             <div className="inline-flex items-center gap-1.5 pl-2 border-l border-slate-300">
               <span className="text-[11px] text-slate-500">{t.opacity}:</span>
               <input
@@ -1786,7 +1656,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                 </div>
               )}
 
-              {(hasVisibleTerritory || (cells.length > 0 && showMlLayer)) && (
+              {hasVisibleTerritory && (
                 <div className="pt-2 border-t border-slate-200">
                   <div className="flex items-center justify-between text-[11px] text-slate-600 mb-1">
                     <span>{t.opacity}</span>
@@ -1917,7 +1787,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
             </div>
           )}
 
-          {(isNdviAnalyzing || isPredicting || isLoadingGrid || isLoadingHotspots) && (
+          {(isNdviAnalyzing || isLoadingGrid || isLoadingHotspots) && (
             <div
               role="status"
               aria-live="polite"
@@ -1929,9 +1799,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                   ? t.analyzingNdviMap
                   : isLoadingHotspots
                     ? t.loadingHotspots
-                    : isLoadingGrid
-                      ? t.loadingGrid
-                      : t.fetchingPixels}
+                    : t.loadingGrid}
               </span>
             </div>
           )}
@@ -2086,7 +1954,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
         )}
 
         {/* Desktop Loading Indicator */}
-        {(isNdviAnalyzing || isPredicting || isLoadingGrid || isLoadingHotspots) && (
+        {(isNdviAnalyzing || isLoadingGrid || isLoadingHotspots) && (
           <div
             role="status"
             aria-live="polite"
@@ -2098,9 +1966,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                 ? t.analyzingNdviMap
                 : isLoadingHotspots
                   ? t.loadingHotspots
-                  : isLoadingGrid
-                    ? t.loadingGrid
-                    : t.fetchingPixels}
+                  : t.loadingGrid}
             </span>
           </div>
         )}

@@ -1,6 +1,4 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { hasGeeCredentials } from '../server/geeClient.js';
-import { MODEL_INFO } from '../server/risk_model.js';
 
 export default function handler(_req: IncomingMessage, res: ServerResponse): void {
   res.statusCode = 200;
@@ -8,9 +6,16 @@ export default function handler(_req: IncomingMessage, res: ServerResponse): voi
   res.end(
     JSON.stringify({
       ok: true,
-      model: MODEL_INFO.kind,
-      trained_on: MODEL_INFO.trained_on,
-      geeConfigured: hasGeeCredentials(),
+      pipeline: 'greenmount-2025-2030',
+      model: 'logit_spline_2025_2030',
+      regions: [
+        'arslanbob',
+        'baysun',
+        'charvak',
+        'chatkal_west',
+        'nuratau',
+        'tugai_amudarya',
+      ],
     })
   );
 }

@@ -6,12 +6,10 @@ import {
   useState,
 } from 'react';
 import {
-  AlertTriangle,
   ChevronDown,
   Download,
   FileText,
   HelpCircle,
-  Info,
   Loader2,
   Map as MapIcon,
   MoreVertical,
@@ -34,15 +32,8 @@ import {
 } from './components/UnifiedAnalysisPanel';
 import { translations, type Language } from './lib/i18n';
 import {
-  decodeCompactPixels,
-  EMPTY_AREA_MESSAGE,
   estimateAreaPixelsAt30m,
-  evaluateAreaGuardrail,
-  serializeCellsToGeoJson,
-  serializePixelsCsv,
-  toPredictionRecords,
   triggerDownload,
-  type CompactPixelTuple,
 } from './lib/predictions';
 import {
   analyzeShapeWith2030Dataset,
@@ -54,20 +45,15 @@ import {
   serializeGrid1KmToCsv,
   serializeGrid1KmToGeoJson,
   serializeHighRiskPixelsToCsv,
-  TIER_COLORS,
 } from './lib/risk2030Data';
 import {
   scoreNdviRasterClientSide,
   type ClientMlRiskResult,
 } from './lib/mlModel2030';
 import { isPointInUzbekistan } from './lib/uzBoundary';
-import type { ScoredPixelRow } from './lib/risk_model.js';
 import type {
-  ChoroplethCellFeature,
   DrawnShape,
   GuardrailEvaluation,
-  PredictionRecord,
-  PredictionSummary,
 } from './types/deforestation';
 import type {
   AppPage,
@@ -83,30 +69,6 @@ import type {
   RiskTier,
 } from './types/risk2030';
 
-interface ApiPredictPayload {
-  status: 'ok' | 'empty';
-  summary: PredictionSummary;
-  cells: {
-    type: 'FeatureCollection';
-    features: ChoroplethCellFeature[];
-  };
-  pixels?: ScoredPixelRow[];
-  pixelsCompact?: CompactPixelTuple[];
-  cached?: boolean;
-}
-
-interface CachedRiskResult {
-  records: PredictionRecord[];
-  cells: ChoroplethCellFeature[];
-  summary: PredictionSummary;
-}
-
-function getShapeCacheKey(shape: DrawnShape): string {
-  const bKey = shape.bbox.map((v) => v.toFixed(5)).join(',');
-  const vKey = shape.vertices.map((v) => `${v.lon.toFixed(5)},${v.lat.toFixed(5)}`).join(';');
-  return `${bKey}|${vKey}`;
-}
-
 function readInitialPage(): AppPage {
   if (
     typeof window !== 'undefined' &&
@@ -118,10 +80,8 @@ function readInitialPage(): AppPage {
 }
 
 export default function App() {
-  const riskAbortRef = useRef<AbortController | null>(null);
   const ndviAbortRef = useRef<AbortController | null>(null);
   const drawDebounceRef = useRef<number | null>(null);
-  const riskCacheRef = useRef<Map<string, CachedRiskResult>>(new Map());
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const mobileMenuRef = useRef<HTMLDivElement | null>(null);
   const lastGatedKeyRef = useRef<string>('');
@@ -280,15 +240,8 @@ export default function App() {
     setMapViewport(vp);
   }, []);
 
-  // Custom ROI 30 m Risk state (optional fallback)
-  const [records, setRecords] = useState<PredictionRecord[]>([]);
-  const [cells, setCells] = useState<ChoroplethCellFeature[]>([]);
-  const [summary, setSummary] = useState<PredictionSummary | null>(null);
+  // Guardrail for custom drawn ROI area
   const [guardrail, setGuardrail] = useState<GuardrailEvaluation | null>(null);
-  const [showMlLayer, setShowMlLayer] = useState<boolean>(true);
-  const [isPredicting, setIsPredicting] = useState<boolean>(false);
-  const [emptyMessage, setEmptyMessage] = useState<string | null>(null);
-  const [riskErrorMsg, setRiskErrorMsg] = useState<string | null>(null);
 
   // Current NDVI state (default to leaf-on summer window for montane vegetation screening)
   const [ndviParams, setNdviParams] = useState<NdviQueryParams>({
@@ -385,9 +338,6 @@ export default function App() {
     }
     return { high, elevated, medium, low, total: filteredGridCells.length, pixels };
   }, [activeShape, shapeAnalysis, filteredGridCells]);
-
-  const [, setSelectedIdState] = useState<string | null>(null);
-  const setSelectedId = setSelectedIdState;
 
   const isShapeNdviEligible = Boolean(
     ndviResult?.status === 'ok' && ndviResult.stats.mean >= NDVI_ELIGIBILITY_THRESHOLD
@@ -528,119 +478,6 @@ export default function App() {
     hasRegionOverlap,
   ]);
 
-  const warnings = summary?.warnings ?? [];
-  const hasUntestedWarning = warnings.some(
-    (w) => w.toLowerCase().includes('untested') || w.toLowerCase().includes('outside the range')
-  );
-
-  // Live Custom ROI 30 m Prediction execution
-  const executeRiskPrediction = useCallback(async (shape: DrawnShape) => {
-    if (riskAbortRef.current) {
-      riskAbortRef.current.abort();
-    }
-    const controller = new AbortController();
-    riskAbortRef.current = controller;
-
-    setRiskErrorMsg(null);
-    setEmptyMessage(null);
-    setSelectedId(null);
-    setActiveShape(shape);
-
-    const evalResult = evaluateAreaGuardrail(shape.areaHa, shape.bbox);
-    setGuardrail(evalResult);
-
-    if (evalResult.state === 'blocked') {
-      setRecords([]);
-      setCells([]);
-      setSummary(null);
-      setIsPredicting(false);
-      return;
-    }
-
-    const cacheKey = getShapeCacheKey(shape);
-    const cached = riskCacheRef.current.get(cacheKey);
-    if (cached) {
-      setRecords(cached.records);
-      setCells(cached.cells);
-      setSummary(cached.summary);
-      setShowMlLayer(true);
-      setEmptyMessage(
-        cached.summary.status === 'empty'
-          ? cached.summary.message || EMPTY_AREA_MESSAGE
-          : null
-      );
-      return;
-    }
-
-    setIsPredicting(true);
-    setShowMlLayer(true);
-    setRecords([]);
-    setCells([]);
-    setSummary(null);
-
-    const polygonCoords = shape.vertices.map((v) => [v.lon, v.lat]);
-    if (polygonCoords.length > 0) {
-      polygonCoords.push(polygonCoords[0]);
-    }
-
-    try {
-      const res = await fetch('/api/draft-predict', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          polygon: polygonCoords,
-          bbox: shape.bbox,
-        }),
-        signal: controller.signal,
-      });
-
-      const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
-      if (contentType.includes('text/html')) {
-        throw new Error('Backend /api/draft-predict unavailable (HTML response).');
-      }
-      const data = (await res.json()) as ApiPredictPayload & { error?: string };
-      if (!res.ok) {
-        throw new Error(data.error || `Backend returned ${res.status}`);
-      }
-      if (controller.signal.aborted) return;
-
-      const parsedPixels = Array.isArray(data.pixels)
-        ? toPredictionRecords(data.pixels)
-        : Array.isArray(data.pixelsCompact)
-          ? decodeCompactPixels(data.pixelsCompact)
-          : [];
-      const extractedCells = (data.cells?.features ?? []) as ChoroplethCellFeature[];
-
-      const resultObj: CachedRiskResult = {
-        records: parsedPixels,
-        cells: extractedCells,
-        summary: data.summary,
-      };
-      if (riskCacheRef.current.size >= 24) {
-        const oldest = riskCacheRef.current.keys().next().value;
-        if (oldest) riskCacheRef.current.delete(oldest);
-      }
-      riskCacheRef.current.set(cacheKey, resultObj);
-
-      setRecords(parsedPixels);
-      setCells(extractedCells);
-      setSummary(data.summary);
-
-      if (data.status === 'empty' || data.summary?.status === 'empty') {
-        setEmptyMessage(data.summary?.message || EMPTY_AREA_MESSAGE);
-      }
-    } catch (err: unknown) {
-      if (controller.signal.aborted) return;
-      setRecords([]);
-      setCells([]);
-      setSummary(null);
-      setRiskErrorMsg(err instanceof Error ? err.message : 'Unable to reach /api/draft-predict.');
-    } finally {
-      if (!controller.signal.aborted) {
-        setIsPredicting(false);
-      }
-    }
-  }, []);
 
   // Current NDVI execution
   const executeNdviAnalyze = useCallback(
@@ -729,12 +566,7 @@ export default function App() {
             };
 
       setGuardrail(ndviGuardrail);
-      setRiskErrorMsg(null);
       setNdviErrorMsg(null);
-      setEmptyMessage(null);
-      setRecords([]);
-      setCells([]);
-      setSummary(null);
       setNdviResult(null);
 
       if (shouldFitShape) {
@@ -823,10 +655,6 @@ export default function App() {
       window.clearTimeout(drawDebounceRef.current);
       drawDebounceRef.current = null;
     }
-    if (riskAbortRef.current) {
-      riskAbortRef.current.abort();
-      riskAbortRef.current = null;
-    }
     if (ndviAbortRef.current) {
       ndviAbortRef.current.abort();
       ndviAbortRef.current = null;
@@ -834,18 +662,11 @@ export default function App() {
     lastGatedKeyRef.current = '';
     setActiveShape(null);
     setGuardrail(null);
-    setSelectedId(null);
     setSelectedGridCell(null);
     setSelectedHotspotPixel(null);
-    setRecords([]);
-    setCells([]);
-    setSummary(null);
     setNdviResult(null);
-    setIsPredicting(false);
     setIsNdviAnalyzing(false);
-    setRiskErrorMsg(null);
     setNdviErrorMsg(null);
-    setEmptyMessage(null);
     setDrawMode('none');
     if (selectedRegion === 'all') {
       setShowGridLayer(false);
@@ -916,11 +737,6 @@ export default function App() {
 
   const handleExportCsv = useCallback(() => {
     if (guardrail?.state === 'blocked') return;
-    if (records.length > 0) {
-      setIsExportOpen(false);
-      triggerDownload('roi_pixels.csv', serializePixelsCsv(records), 'text/csv;charset=utf-8');
-      return;
-    }
     if (clientMlResult && clientMlResult.samplePixels.length > 0) {
       setIsExportOpen(false);
       const header = 'lon,lat,ndvi2025,risk_score,tier';
@@ -929,17 +745,7 @@ export default function App() {
       );
       triggerDownload('client_ml_pixels.csv', [header, ...rows].join('\n'), 'text/csv;charset=utf-8');
     }
-  }, [records, clientMlResult, guardrail?.state]);
-
-  const handleExportGeoJson = useCallback(() => {
-    if (cells.length === 0 || guardrail?.state === 'blocked') return;
-    setIsExportOpen(false);
-    triggerDownload(
-      'roi_cells.geojson',
-      serializeCellsToGeoJson(cells),
-      'application/geo+json;charset=utf-8'
-    );
-  }, [cells, guardrail?.state]);
+  }, [clientMlResult, guardrail?.state]);
 
   const canExportGrid = activeShape
     ? Boolean(gatedShapeAnalysis && gatedShapeAnalysis.cellCount > 0)
@@ -948,10 +754,9 @@ export default function App() {
     ? Boolean(gatedShapeAnalysis && gatedShapeAnalysis.highPixelCount > 0)
     : highRiskPixels.length > 0;
   const canExportCsv =
-    (records.length > 0 || Boolean(clientMlResult && clientMlResult.samplePixels.length > 0)) &&
+    Boolean(clientMlResult && clientMlResult.samplePixels.length > 0) &&
     guardrail?.state !== 'blocked';
-  const canExportGeoJson = cells.length > 0 && guardrail?.state !== 'blocked';
-  const canExportAny = canExportGrid || canExportHighRisk || canExportCsv || canExportGeoJson;
+  const canExportAny = canExportGrid || canExportHighRisk || canExportCsv;
   const t = translations[lang];
 
   const selectedRegionLabel =
@@ -1074,30 +879,19 @@ export default function App() {
                       <span className="font-mono text-[10px] text-slate-400">.csv</span>
                     </button>
                   )}
-                  {(canExportCsv || canExportGeoJson) && (
-                    <div className="my-1 border-t border-slate-100" />
-                  )}
                   {canExportCsv && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={handleExportCsv}
-                      className="w-full text-left px-3 py-1.5 text-slate-800 hover:bg-slate-50 flex items-center justify-between"
-                    >
-                      <span>{t.pixelsCsv} (ROI)</span>
-                      <span className="font-mono text-[10px] text-slate-400">.csv</span>
-                    </button>
-                  )}
-                  {canExportGeoJson && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={handleExportGeoJson}
-                      className="w-full text-left px-3 py-1.5 text-slate-800 hover:bg-slate-50 flex items-center justify-between"
-                    >
-                      <span>{t.cellsGeoJson} (ROI)</span>
-                      <span className="font-mono text-[10px] text-slate-400">.geojson</span>
-                    </button>
+                    <>
+                      <div className="my-1 border-t border-slate-100" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={handleExportCsv}
+                        className="w-full text-left px-3 py-1.5 text-slate-800 hover:bg-slate-50 flex items-center justify-between"
+                      >
+                        <span>{t.pixelsCsv} (ROI)</span>
+                        <span className="font-mono text-[10px] text-slate-400">.csv</span>
+                      </button>
+                    </>
                   )}
                 </div>
               )}
@@ -1233,20 +1027,6 @@ export default function App() {
                         <span className="font-mono text-[10px] text-slate-400">.csv</span>
                       </button>
                     )}
-                    {canExportGeoJson && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          handleExportGeoJson();
-                          setIsMobileMenuOpen(false);
-                        }}
-                        className="w-full text-left px-3.5 py-2 text-slate-800 hover:bg-slate-50 flex items-center justify-between"
-                      >
-                        <span>{t.cellsGeoJson} (ROI)</span>
-                        <span className="font-mono text-[10px] text-slate-400">.geojson</span>
-                      </button>
-                    )}
                   </>
                 )}
 
@@ -1306,17 +1086,10 @@ export default function App() {
           clientMlResult={clientMlResult}
           ndviResult={ndviResult}
           isNdviAnalyzing={isNdviAnalyzing}
-          riskRecords={records}
-          riskCells={cells}
-          riskSummary={summary}
-          isRiskPredicting={isPredicting}
           downloadingFormat={downloadingFormat}
           onBackToMap={() => setPage('workbench')}
           onRunNdviForShape={() => {
             if (activeShape) void executeNdviAnalyze(activeShape, ndviParams);
-          }}
-          onRunRiskForShape={() => {
-            if (activeShape) void executeRiskPrediction(activeShape);
           }}
           onDownloadGeoTiff={(fmt) => void handleDownloadGeoTiff(fmt)}
         />
@@ -1326,7 +1099,7 @@ export default function App() {
           {!activeShape && selectedRegion === 'all' && (
             <div className="hidden md:flex bg-white border-b border-slate-200 px-4 sm:px-6 py-1.5 text-xs text-slate-600 items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                {(isNdviAnalyzing || isPredicting || isLoadingGrid || isLoadingHotspots) && (
+                {(isNdviAnalyzing || isLoadingGrid || isLoadingHotspots) && (
                   <Loader2 className="w-3.5 h-3.5 text-emerald-700 animate-spin" />
                 )}
                 <span>{t.cleanMapNote}</span>
@@ -1347,64 +1120,6 @@ export default function App() {
               className="mx-4 sm:mx-6 mt-3 px-3 py-2 bg-red-50 border border-red-200 rounded text-xs text-red-900"
             >
               {datasetError}
-            </div>
-          )}
-
-          {warnings.length > 0 && (
-            <div
-              role="region"
-              aria-label="Model warnings"
-              className={`mx-4 sm:mx-6 mt-3 px-3.5 py-2.5 rounded-md border text-xs flex items-start gap-2.5 ${
-                hasUntestedWarning
-                  ? 'bg-amber-50 border-amber-300 text-amber-950'
-                  : 'bg-sky-50 border-sky-200 text-sky-950'
-              }`}
-            >
-              <AlertTriangle
-                className={`w-4 h-4 shrink-0 mt-0.5 ${
-                  hasUntestedWarning ? 'text-amber-600' : 'text-sky-600'
-                }`}
-              />
-              <div className="space-y-1">
-                {hasUntestedWarning && (
-                  <div className="font-semibold">{t.untestedNotice}</div>
-                )}
-                <ul className="list-disc pl-4 space-y-0.5">
-                  {warnings.map((w, idx) => (
-                    <li key={idx}>{w}</li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-          )}
-
-          {emptyMessage && !riskErrorMsg && (
-            <div
-              role="status"
-              className="mx-4 sm:mx-6 mt-3 px-3.5 py-2.5 bg-slate-100 border border-slate-300 rounded-md text-xs text-slate-800 flex flex-wrap items-center justify-between gap-2"
-            >
-              <div className="flex items-center gap-2">
-                <Info className="w-4 h-4 text-slate-600 shrink-0" />
-                <span>{t.emptyAreaMessage}</span>
-              </div>
-              {activeShape && (
-                <button
-                  type="button"
-                  onClick={handleClearShape}
-                  className="px-2.5 py-1 rounded bg-slate-800 text-white font-medium hover:bg-slate-700 shrink-0"
-                >
-                  {t.clearShape}
-                </button>
-              )}
-            </div>
-          )}
-
-          {riskErrorMsg && (
-            <div
-              role="alert"
-              className="mx-4 sm:mx-6 mt-3 px-3 py-2 bg-red-50 border border-red-200 rounded text-xs text-red-900"
-            >
-              {riskErrorMsg}
             </div>
           )}
 
@@ -1437,17 +1152,12 @@ export default function App() {
                     setSelectedHotspotPixel(px);
                     setSelectedGridCell(null);
                   }}
-                  records={records}
-                  cells={cells}
                   ndviResult={ndviResult}
                   isNdviAnalyzing={isNdviAnalyzing}
                   activeShape={activeShape}
                   guardrail={guardrail}
-                  showMlLayer={showMlLayer}
                   showNdviLayer={showNdviLayer}
                   showDeclineLayer={showDeclineLayer}
-                  isPredicting={isPredicting}
-                  fitBoundsTrigger={0}
                   fitShapeTrigger={fitShapeTrigger}
                   initialViewport={mapViewport}
                   onViewportChange={handleViewportChange}
@@ -1457,11 +1167,9 @@ export default function App() {
                   onToggleUzBoundary={setShowUzBoundary}
                   externalDrawMode={drawMode}
                   onDrawModeChange={setDrawMode}
-                  onToggleMlLayer={setShowMlLayer}
                   onToggleNdviLayer={setShowNdviLayer}
                   onShapeDrawn={handleShapeDrawn}
                   onClearShape={handleClearShape}
-                  onSelectRecord={(r) => setSelectedId(r.id)}
                 />
               </div>
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import {
+  AlertTriangle,
   ArrowLeft,
   Check,
   Copy,
@@ -27,12 +28,7 @@ import {
 } from '../lib/territorialOverlay';
 import type { ClientMlRiskResult } from '../lib/mlModel2030';
 import { NDVI_ELIGIBILITY_THRESHOLD } from './UnifiedAnalysisPanel';
-import type {
-  ChoroplethCellFeature,
-  DrawnShape,
-  PredictionRecord,
-  PredictionSummary,
-} from '../types/deforestation';
+import type { DrawnShape } from '../types/deforestation';
 import type { NdviAnalyzeResult } from '../types/ndvi';
 import type {
   HighRiskPixel,
@@ -67,14 +63,9 @@ interface AreaInfoPageProps {
   clientMlResult?: ClientMlRiskResult | null;
   ndviResult: NdviAnalyzeResult | null;
   isNdviAnalyzing: boolean;
-  riskRecords: PredictionRecord[];
-  riskCells: ChoroplethCellFeature[];
-  riskSummary: PredictionSummary | null;
-  isRiskPredicting: boolean;
   downloadingFormat: 'ndvi' | 's2' | 'diff' | null;
   onBackToMap: () => void;
   onRunNdviForShape: () => void;
-  onRunRiskForShape: () => void;
   onDownloadGeoTiff: (format: 'ndvi' | 's2' | 'diff') => void;
 }
 
@@ -115,14 +106,9 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
   clientMlResult = null,
   ndviResult,
   isNdviAnalyzing,
-  riskRecords,
-  riskCells,
-  riskSummary,
-  isRiskPredicting,
   downloadingFormat,
   onBackToMap,
   onRunNdviForShape,
-  onRunRiskForShape,
   onDownloadGeoTiff,
 }) => {
   const t = translations[lang];
@@ -246,34 +232,6 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
       verticesCount: activeShape.vertices.length,
     };
   }, [activeShape]);
-
-  const riskStats = useMemo(() => {
-    if (riskRecords.length === 0) return null;
-    let sumScore = 0;
-    let sumNdvi20 = 0;
-    let sumSlope = 0;
-    let high = 0;
-    let medium = 0;
-    let low = 0;
-    for (const c of riskCells) {
-      if (c.properties.risk_level === 'High') high++;
-      else if (c.properties.risk_level === 'Medium') medium++;
-      else low++;
-    }
-    for (const r of riskRecords) {
-      sumScore += r.risk_score;
-      sumNdvi20 += r.ndvi2020;
-      sumSlope += r.qiyalik;
-    }
-    const n = riskRecords.length;
-    return {
-      totalPixels: n,
-      meanScore: sumScore / n,
-      meanNdvi20: sumNdvi20 / n,
-      meanSlope: sumSlope / n,
-      cells: { high, medium, low, total: riskCells.length },
-    };
-  }, [riskRecords, riskCells]);
 
   useEffect(() => {
     if (!miniMapElRef.current || !activeShape) return;
@@ -952,24 +910,6 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                   Within-region 2025→2030 vegetation loss risk rankings inside this drawn polygon (NDVI drop ≥ 0.20; NOT a probability).
                 </p>
               </div>
-              {ndviResult?.status === 'ok' &&
-                ndviResult.stats.mean >= NDVI_ELIGIBILITY_THRESHOLD &&
-                (!shapeAnalysis || shapeAnalysis.cellCount === 0) &&
-                !clientMlResult && (
-                  <button
-                    type="button"
-                    onClick={onRunRiskForShape}
-                    disabled={isRiskPredicting}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded border border-slate-300 bg-white text-slate-900 hover:bg-slate-50 disabled:opacity-50"
-                  >
-                    {isRiskPredicting ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Play className="w-3.5 h-3.5" />
-                    )}
-                    {riskStats ? t.refreshRisk : t.predictRisk}
-                  </button>
-                )}
             </div>
 
             {isNdviAnalyzing ? (
@@ -1064,7 +1004,17 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
               </div>
             ) : clientMlResult ? (
               <div className="space-y-4">
-                <div className="text-xs text-slate-600">{t.clientMlSourceBadge}</div>
+                <div className="text-xs font-medium text-slate-600">{t.clientMlSourceBadge}</div>
+                <div
+                  role="note"
+                  className="p-3 rounded bg-amber-50 border border-amber-200 text-xs text-amber-950 flex items-start gap-2.5 leading-relaxed"
+                >
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <div className="font-semibold">{t.clientMlDisclaimerTitle}</div>
+                    <p className="text-amber-900/90">{t.clientMlDisclaimerBody}</p>
+                  </div>
+                </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs font-mono tabular-nums">
                   <div className="p-3 rounded bg-slate-50 border border-slate-200">
                     <div className="text-slate-500 font-sans">{t.overallRiskLevel}</div>
@@ -1114,35 +1064,6 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                   ))}
                 </div>
               </div>
-            ) : riskStats ? (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs font-mono tabular-nums">
-                <div className="p-3 rounded bg-slate-50 border border-slate-200">
-                  <div className="text-slate-500 font-sans">{t.scoredGridCells}</div>
-                  <div className="text-base font-bold text-slate-900 mt-0.5">
-                    {riskStats.cells.total} ({riskStats.cells.high} {t.highFilter})
-                  </div>
-                </div>
-                <div className="p-3 rounded bg-slate-50 border border-slate-200">
-                  <div className="text-slate-500 font-sans">{t.meanRiskScore}</div>
-                  <div className="text-base font-bold text-slate-900 mt-0.5">
-                    {riskStats.meanScore.toFixed(1)} / 100
-                  </div>
-                </div>
-                <div className="p-3 rounded bg-slate-50 border border-slate-200">
-                  <div className="text-slate-500 font-sans">{t.mean2020Ndvi}</div>
-                  <div className="text-base font-bold text-slate-900 mt-0.5">
-                    {riskStats.meanNdvi20.toFixed(3)}
-                  </div>
-                </div>
-                <div className="p-3 rounded bg-slate-50 border border-slate-200">
-                  <div className="text-slate-500 font-sans">{t.meanSlope}</div>
-                  <div className="text-base font-bold text-slate-900 mt-0.5">
-                    {riskStats.meanSlope.toFixed(1)}°
-                  </div>
-                </div>
-              </div>
-            ) : riskSummary?.status === 'empty' ? (
-              <div className="text-xs text-slate-600">{t.noVegRiskEmpty}</div>
             ) : (
               <div className="text-xs text-slate-600">{t.lowVegBlockedMsg}</div>
             )}

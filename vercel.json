@@ -3,10 +3,6 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "functions": {
-    "api/draft-predict.ts": {
-      "maxDuration": 60,
-      "includeFiles": "server/risk_model.js"
-    },
     "api/ndvi-analyze.ts": {
       "maxDuration": 60
     },

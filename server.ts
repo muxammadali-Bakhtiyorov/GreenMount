@@ -2,10 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import express from 'express';
-import { runDraftPredict } from './server/draftPredict.js';
-import { hasGeeCredentials } from './server/geeClient.js';
 import { generateNdviGeoTiff, runNdviAnalyze } from './server/ndviAnalyze.js';
-import { MODEL_INFO } from './server/risk_model.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -17,38 +14,17 @@ async function startServer() {
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
-      model: MODEL_INFO.kind,
-      trained_on: MODEL_INFO.trained_on,
-      geeConfigured: hasGeeCredentials(),
+      pipeline: 'greenmount-2025-2030',
+      model: 'logit_spline_2025_2030',
+      regions: [
+        'arslanbob',
+        'baysun',
+        'charvak',
+        'chatkal_west',
+        'nuratau',
+        'tugai_amudarya',
+      ],
     });
-  });
-
-  app.post('/api/draft-predict', async (req, res) => {
-    try {
-      const { polygon, bbox } = req.body ?? {};
-      const result = await runDraftPredict({ polygon, bbox });
-      const jsonStr = JSON.stringify(result);
-      const acceptEncoding = String(req.headers['accept-encoding'] ?? '');
-      if (jsonStr.length > 32 * 1024 && acceptEncoding.includes('gzip')) {
-        const gz = gzipSync(Buffer.from(jsonStr, 'utf8'));
-        res.setHeader('Content-Type', 'application/json');
-        res.setHeader('Content-Encoding', 'gzip');
-        res.send(gz);
-        return;
-      }
-      res.setHeader('Content-Type', 'application/json');
-      res.send(jsonStr);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Prediction failed.';
-      const status =
-        msg.includes('200 km') ||
-        msg.includes('250,000 pixel') ||
-        msg.includes('Invalid') ||
-        msg.includes('positive area')
-          ? 400
-          : 500;
-      res.status(status).json({ error: msg });
-    }
   });
 
   app.post('/api/ndvi-analyze', async (req, res) => {
