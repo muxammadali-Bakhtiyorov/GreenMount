@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import {
   AlertTriangle,
+  Bookmark,
   BoxSelect,
   Crosshair,
   Layers,
@@ -15,6 +16,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import uzbekistanBoundary from '../data/uzbekistanBoundary.json';
+import type { FieldRouteResult, LocalizedHotspot } from '../lib/hotspotClusters';
 import { translations, type Language } from '../lib/i18n';
 import {
   computeGeodesicAreaHa,
@@ -111,6 +113,13 @@ interface InteractiveMapProps {
   onToggleNdviLayer?: (next: boolean) => void;
   onShapeDrawn: (shape: DrawnShape) => void;
   onClearShape: () => void;
+  hotspots?: LocalizedHotspot[];
+  fieldRoute?: FieldRouteResult | null;
+  showFieldRoute?: boolean;
+  selectedHotspotId?: string | null;
+  onSelectHotspot?: (hotspot: LocalizedHotspot) => void;
+  watchlistCount?: number;
+  onOpenWatchlist?: () => void;
 }
 
 function deduplicateVertices(pts: LatLngPoint[]): LatLngPoint[] {
@@ -195,6 +204,13 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   onToggleNdviLayer,
   onShapeDrawn,
   onClearShape,
+  hotspots = [],
+  fieldRoute = null,
+  showFieldRoute = false,
+  selectedHotspotId = null,
+  onSelectHotspot,
+  watchlistCount = 0,
+  onOpenWatchlist,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -208,6 +224,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   const declineOverlayRef = useRef<L.ImageOverlay | null>(null);
   const shapeLayerRef = useRef<L.LayerGroup | null>(null);
   const draftLayerRef = useRef<L.LayerGroup | null>(null);
+  const routeLayerRef = useRef<L.LayerGroup | null>(null);
 
   const t = translations[lang];
   const [localBasemap, setLocalBasemap] = useState<BasemapMode>('topo');
@@ -256,6 +273,8 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   onSelectGridCellRef.current = onSelectGridCell;
   const onSelectHighRiskPixelRef = useRef(onSelectHighRiskPixel);
   onSelectHighRiskPixelRef.current = onSelectHighRiskPixel;
+  const onSelectHotspotRef = useRef(onSelectHotspot);
+  onSelectHotspotRef.current = onSelectHotspot;
   const langRef = useRef<Language>(lang);
   langRef.current = lang;
 
@@ -404,6 +423,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     const uzBoundaryGroup = L.layerGroup().addTo(map);
     const shapeGroup = L.layerGroup().addTo(map);
     const draftGroup = L.layerGroup().addTo(map);
+    const routeGroup = L.layerGroup().addTo(map);
 
     mapRef.current = map;
     osmBaseLayerRef.current = osmBase;
@@ -413,6 +433,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     uzBoundaryLayerRef.current = uzBoundaryGroup;
     shapeLayerRef.current = shapeGroup;
     draftLayerRef.current = draftGroup;
+    routeLayerRef.current = routeGroup;
 
     const saveViewport = () => {
       const c = map.getCenter();
@@ -1085,6 +1106,112 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     }
   }, [ndviResult, showNdviLayer, showDeclineLayer]);
 
+  // Render Localized Hotspots & Optimized Field Route Overlay
+  useEffect(() => {
+    const group = routeLayerRef.current;
+    const map = mapRef.current;
+    if (!group || !map) return;
+    group.clearLayers();
+
+    const shouldRender = showFieldRoute || Boolean(selectedHotspotId);
+    if (!shouldRender) return;
+
+    const waypoints =
+      fieldRoute && fieldRoute.waypoints.length > 0 ? fieldRoute.waypoints : hotspots;
+    if (waypoints.length === 0) return;
+
+    if (showFieldRoute && waypoints.length >= 2) {
+      const latLngs = waypoints.map((h) => [h.centerLat, h.centerLon] as [number, number]);
+      L.polyline(latLngs, {
+        color: '#ffffff',
+        weight: 4.5,
+        opacity: 0.85,
+        interactive: false,
+      }).addTo(group);
+      L.polyline(latLngs, {
+        color: '#dc2626',
+        weight: 2.5,
+        dashArray: '6 5',
+        opacity: 0.95,
+        interactive: false,
+      }).addTo(group);
+    }
+
+    const causeLabelFor = (hint: LocalizedHotspot['causeHint']): string => {
+      switch (hint) {
+        case 'protected_core_alert':
+          return t.causeProtectedCore;
+        case 'settlement_edge':
+          return t.causeSettlementEdge;
+        case 'cropland_pressure':
+          return t.causeCroplandPressure;
+        case 'moisture_stress':
+          return t.causeMoistureStress;
+        default:
+          return t.causeGeneralRisk;
+      }
+    };
+
+    waypoints.forEach((hs, idx) => {
+      const isSelected = hs.id === selectedHotspotId;
+      if (!showFieldRoute && !isSelected) return;
+      const stopNo = idx + 1;
+      const bg =
+        hs.dominantTier === 'High'
+          ? isSelected
+            ? '#991b1b'
+            : '#dc2626'
+          : isSelected
+            ? '#c2410c'
+            : '#ea580c';
+      const size = isSelected ? 26 : 22;
+
+      const icon = L.divIcon({
+        className: 'greenmount-hotspot-marker',
+        html: `<div style="width:${size}px;height:${size}px;border-radius:9999px;background:${bg};color:#ffffff;border:2px solid #ffffff;box-shadow:0 1px 4px rgba(15,23,42,0.45);display:flex;align-items:center;justify-content:center;font-family:'JetBrains Mono',monospace;font-size:11px;font-weight:700;">${stopNo}</div>`,
+        iconSize: [size, size],
+        iconAnchor: [size / 2, size / 2],
+      });
+
+      const ndmiLine =
+        hs.meanNdmi !== undefined
+          ? `<div>NDMI: <strong style="color:#0369a1;">${hs.meanNdmi.toFixed(2)}</strong></div>`
+          : '';
+      const terrainLine =
+        hs.elevationM !== undefined
+          ? `<div>Elev / Slope: <strong style="color:#0f172a;">${hs.elevationM} m${
+              hs.slopeDeg !== undefined ? ` · ${hs.slopeDeg}°` : ''
+            }</strong></div>`
+          : '';
+
+      const popupHtml = `<div style="font-family:'DM Sans',sans-serif;font-size:12px;padding:8px 10px;min-width:215px;color:#0f172a;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid #e2e8f0;padding-bottom:5px;margin-bottom:5px;">
+          <span style="font-weight:700;color:#0f172a;">#${stopNo} · Rank #${hs.rank}</span>
+          <span style="font-weight:700;color:${bg};">${hs.dominantTier}</span>
+        </div>
+        <div style="font-size:11.5px;line-height:1.55;color:#334155;">
+          <div>Peak Risk: <strong style="color:#0f172a;">${hs.peakRisk.toFixed(3)}</strong> (~${hs.estimatedAreaHa.toFixed(2)} ha)</div>
+          <div>NDVI: <strong style="color:#15803d;">${hs.meanNdvi.toFixed(2)}</strong></div>
+          ${ndmiLine}
+          ${terrainLine}
+          <div style="margin-top:4px;font-weight:600;color:#0f172a;">${causeLabelFor(hs.causeHint)}</div>
+        </div>
+      </div>`;
+
+      const marker = L.marker([hs.centerLat, hs.centerLon], { icon })
+        .bindPopup(popupHtml, { maxWidth: 260 })
+        .addTo(group);
+
+      marker.on('click', () => {
+        onSelectHotspotRef.current?.(hs);
+      });
+
+      if (isSelected) {
+        marker.openPopup();
+      }
+    });
+  }, [hotspots, fieldRoute, showFieldRoute, selectedHotspotId, t]);
+
   const finishPolygon = () => {
     const verts = deduplicateVertices(draftPoints);
     if (verts.length < 3) {
@@ -1256,6 +1383,22 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                 {t.clearShape}
               </button>
             </>
+          )}
+
+          {onOpenWatchlist && (
+            <button
+              type="button"
+              onClick={onOpenWatchlist}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-100 whitespace-nowrap shrink-0"
+            >
+              <Bookmark className="w-3.5 h-3.5 text-emerald-700" />
+              <span>{t.watchlistBtn}</span>
+              {watchlistCount > 0 && (
+                <span className="font-mono tabular-nums text-[11px] font-bold text-emerald-700">
+                  ({watchlistCount})
+                </span>
+              )}
+            </button>
           )}
         </div>
 
@@ -1580,6 +1723,22 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
               >
                 <X className="w-3.5 h-3.5" />
                 {t.cancel}
+              </button>
+            )}
+
+            {onOpenWatchlist && (
+              <button
+                type="button"
+                onClick={onOpenWatchlist}
+                className="h-10 inline-flex items-center gap-1.5 px-3 text-xs font-semibold rounded-full border border-slate-300/90 bg-white/95 backdrop-blur-md text-slate-800 shadow-md whitespace-nowrap shrink-0"
+              >
+                <Bookmark className="w-3.5 h-3.5 text-emerald-700" />
+                <span>{t.watchlistBtn}</span>
+                {watchlistCount > 0 && (
+                  <span className="font-mono tabular-nums text-[11px] font-bold text-emerald-700">
+                    ({watchlistCount})
+                  </span>
+                )}
               </button>
             )}
           </div>
@@ -2084,6 +2243,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
               const pxIdx = row * ndviResult.raster.width + col;
               const pxVal = ndviResult.raster.ndvi[pxIdx];
               if (pxVal === null || pxVal === undefined) return null;
+              const pxNdmi = ndviResult.raster.ndmi?.[pxIdx];
               const mlScore =
                 clientMlResult && pxIdx < clientMlResult.scores.length
                   ? clientMlResult.scores[pxIdx]
@@ -2096,6 +2256,12 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                 <>
                   <span className="text-slate-400">·</span>
                   <span className="font-semibold text-emerald-800">NDVI: {pxVal.toFixed(3)}</span>
+                  {pxNdmi !== null && pxNdmi !== undefined && Number.isFinite(pxNdmi) && (
+                    <>
+                      <span className="text-slate-400">·</span>
+                      <span className="font-semibold text-sky-700">NDMI: {pxNdmi.toFixed(3)}</span>
+                    </>
+                  )}
                   {mlScore !== null && mlScore !== undefined && mlTier && (
                     <>
                       <span className="text-slate-400">·</span>

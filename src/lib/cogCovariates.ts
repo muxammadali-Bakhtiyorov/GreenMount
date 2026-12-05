@@ -28,7 +28,7 @@ const tiffPromiseCache = new Map<string, Promise<GeoTIFF>>();
 function getCachedTiff(url: string): Promise<GeoTIFF> {
   let promise = tiffPromiseCache.get(url);
   if (!promise) {
-    promise = fromUrl(url).catch((err) => {
+    promise = fromUrl(url, { allowFullFile: false }).catch((err) => {
       tiffPromiseCache.delete(url);
       throw err;
     });
@@ -60,6 +60,78 @@ function normalizeBandArray(
   return out;
 }
 
+async function readCogBandRaster(
+  url: string,
+  bbox: [number, number, number, number],
+  width: number,
+  height: number,
+  nodata: number
+): Promise<ArrayLike<number>> {
+  const tiff = await getCachedTiff(url);
+  const firstImage = await tiff.getImage(0);
+  const [oX, oY] = firstImage.getOrigin();
+  const [baseResX] = firstImage.getResolution();
+  const reqResX = (bbox[2] - bbox[0]) / Math.max(1, width);
+  const overviewLevel = Math.max(
+    0,
+    Math.min(4, Math.floor(Math.log2(Math.max(1, reqResX / Math.abs(baseResX || 0.0002695)))))
+  );
+
+  let usedImage = firstImage;
+  if (overviewLevel > 0) {
+    try {
+      usedImage = await tiff.getImage(overviewLevel);
+    } catch {
+      usedImage = firstImage;
+    }
+  }
+
+  const [imageResX, imageResY] = usedImage.getResolution(firstImage);
+  const imgW = usedImage.getWidth();
+  const imgH = usedImage.getHeight();
+
+  const rawX0 = Math.round((bbox[0] - oX) / imageResX);
+  const rawX1 = Math.round((bbox[2] - oX) / imageResX);
+  const rawY0 = Math.round((bbox[1] - oY) / imageResY);
+  const rawY1 = Math.round((bbox[3] - oY) / imageResY);
+
+  const wX0 = Math.max(0, Math.min(imgW - 1, Math.min(rawX0, rawX1)));
+  const wX1 = Math.max(wX0 + 1, Math.min(imgW, Math.max(rawX0, rawX1)));
+  const wY0 = Math.max(0, Math.min(imgH - 1, Math.min(rawY0, rawY1)));
+  const wY1 = Math.max(wY0 + 1, Math.min(imgH, Math.max(rawY0, rawY1)));
+
+  const rasters = await usedImage.readRasters({
+    window: [wX0, wY0, wX1, wY1],
+    width,
+    height,
+    resampleMethod: 'nearest',
+    interleave: false,
+    fillValue: nodata,
+  });
+
+  return rasters[0] as ArrayLike<number>;
+}
+
+async function readCogBandWithRetry(
+  url: string,
+  bbox: [number, number, number, number],
+  width: number,
+  height: number,
+  nodata: number
+): Promise<ArrayLike<number>> {
+  try {
+    return await readCogBandRaster(url, bbox, width, height, nodata);
+  } catch (err) {
+    // Evict potentially poisoned GeoTIFF IFD cache & retry once cleanly
+    tiffPromiseCache.delete(url);
+    try {
+      return await readCogBandRaster(url, bbox, width, height, nodata);
+    } catch {
+      throw err;
+    }
+  }
+}
+
 export async function fetchCogCovariatesForRaster(
   bbox: [number, number, number, number],
   width: number,
@@ -73,26 +145,17 @@ export async function fetchCogCovariatesForRaster(
   const urls = getCogBandUrls();
   if (!urls) return null;
 
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+
   const expectedLength = width * height;
   const bandKeys = Object.keys(COG_BAND_SPECS) as CogBandKey[];
 
   const entries = await Promise.all(
     bandKeys.map(async (key) => {
       const spec = COG_BAND_SPECS[key];
-      const tiff = await getCachedTiff(urls[key]);
-      if (signal?.aborted) {
-        throw new DOMException('Aborted', 'AbortError');
-      }
-      const rasters = await tiff.readRasters({
-        bbox,
-        width,
-        height,
-        resampleMethod: 'nearest',
-        interleave: false,
-        fillValue: spec.nodata,
-        signal,
-      });
-      const bandData = rasters[0] as ArrayLike<number>;
+      const bandData = await readCogBandWithRetry(urls[key], bbox, width, height, spec.nodata);
       return [key, normalizeBandArray(bandData, spec.nodata, expectedLength)] as const;
     })
   );

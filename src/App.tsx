@@ -30,6 +30,16 @@ import {
   UnifiedAnalysisPanel,
   type UnifiedRiskSummary,
 } from './components/UnifiedAnalysisPanel';
+import { WatchlistDrawer } from './components/WatchlistDrawer';
+import {
+  buildFieldRoute,
+  extractHotspotsFromAtlas,
+  extractHotspotsFromClientMl,
+  serializeFieldRouteToGeoJson,
+  serializeFieldRouteToGpx,
+  serializeFieldRouteToKml,
+  type LocalizedHotspot,
+} from './lib/hotspotClusters';
 import { translations, type Language } from './lib/i18n';
 import {
   estimateAreaPixelsAt30m,
@@ -52,6 +62,16 @@ import {
   type ClientMlRiskResult,
 } from './lib/mlModel2030';
 import { isPointInUzbekistan } from './lib/uzBoundary';
+import {
+  loadWatchlist,
+  removeWatchlistItem,
+  serializeWatchlistToGeoJson,
+  shapeSignature,
+  updateWatchlistItemStatus,
+  upsertWatchlistItem,
+  type WatchlistItem,
+  type WatchlistStatus,
+} from './lib/watchlist';
 import type {
   DrawnShape,
   GuardrailEvaluation,
@@ -226,6 +246,8 @@ export default function App() {
         setNdviErrorMsg(null);
         setIsNdviAnalyzing(false);
         setGuardrail(null);
+        setShowFieldRoute(false);
+        setSelectedHotspotId(null);
         lastGatedKeyRef.current = '';
         setReportRegion(region);
         setShowGridLayer(true);
@@ -263,6 +285,12 @@ export default function App() {
   const [isExportOpen, setIsExportOpen] = useState<boolean>(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
   const [isMobileSheetExpanded, setIsMobileSheetExpanded] = useState<boolean>(false);
+
+  // Phase 4: Watchlist, Localized Hotspots & Field Inspection Route
+  const [watchlistItems, setWatchlistItems] = useState<WatchlistItem[]>(() => loadWatchlist());
+  const [isWatchlistOpen, setIsWatchlistOpen] = useState<boolean>(false);
+  const [showFieldRoute, setShowFieldRoute] = useState<boolean>(false);
+  const [selectedHotspotId, setSelectedHotspotId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isExportOpen && !isMobileMenuOpen) return;
@@ -375,7 +403,14 @@ export default function App() {
         setClientMlResult(scoreNdviRasterClientSide(ndviResult, activeShape, covariates));
       })
       .catch((err: unknown) => {
-        if (cancelled || (err instanceof DOMException && err.name === 'AbortError')) return;
+        const isAbort =
+          cancelled ||
+          (err instanceof Error && err.name === 'AbortError') ||
+          (typeof DOMException !== 'undefined' &&
+            err instanceof DOMException &&
+            err.name === 'AbortError');
+        if (isAbort) return;
+        console.warn('[GreenMount] R2 COG covariate load failed, falling back to NDVI-only:', err);
         setClientMlResult(scoreNdviRasterClientSide(ndviResult, activeShape, null));
       })
       .finally(() => {
@@ -481,6 +516,90 @@ export default function App() {
     selectedRegion,
     filteredGridCells,
     lang,
+  ]);
+
+  const localizedHotspots = useMemo<LocalizedHotspot[]>(() => {
+    if (!activeShape || !isShapeNdviEligible) return [];
+    if (hasRegionOverlap && gatedShapeAnalysis) {
+      return extractHotspotsFromAtlas(gatedShapeAnalysis, ndviResult ?? null);
+    }
+    if (!hasRegionOverlap && clientMlResult) {
+      return extractHotspotsFromClientMl(clientMlResult, ndviResult ?? null);
+    }
+    return [];
+  }, [activeShape, isShapeNdviEligible, hasRegionOverlap, gatedShapeAnalysis, clientMlResult, ndviResult]);
+
+  const fieldRoute = useMemo(
+    () => (localizedHotspots.length > 0 ? buildFieldRoute(localizedHotspots) : null),
+    [localizedHotspots]
+  );
+
+  const isSavedInWatchlist = useMemo(() => {
+    if (!activeShape) return false;
+    const sig = shapeSignature(activeShape);
+    return watchlistItems.some((item) => shapeSignature(item.shape) === sig);
+  }, [activeShape, watchlistItems]);
+
+  // Keep already-saved watchlist polygon metrics synced when fresh Sentinel-2 / ML analysis finishes
+  useEffect(() => {
+    if (!activeShape || isNdviAnalyzing || isScoringCovariates) return;
+    if (!ndviResult || ndviResult.status !== 'ok') return;
+    const sig = shapeSignature(activeShape);
+    const existing = watchlistItems.find((item) => shapeSignature(item.shape) === sig);
+    if (!existing) return;
+
+    const nextMeanNdvi = Number(ndviResult.stats.mean.toFixed(3));
+    const nextMeanNdmi =
+      ndviResult.ndmiStats?.mean !== undefined ? Number(ndviResult.ndmiStats.mean.toFixed(3)) : undefined;
+    const nextDiag = ndviResult.droughtAnalysis?.diagnosis;
+    const nextTier = unifiedRiskSummary?.overallTier;
+    const nextMeanRisk =
+      unifiedRiskSummary?.meanRisk !== undefined
+        ? Number(unifiedRiskSummary.meanRisk.toFixed(4))
+        : undefined;
+    const nextHotspots = localizedHotspots.length;
+    const nextFull10f =
+      unifiedRiskSummary?.source === 'atlas' || unifiedRiskSummary?.isRelativeFallback === false;
+
+    const unchanged =
+      existing.meanNdvi === nextMeanNdvi &&
+      existing.meanNdmi === nextMeanNdmi &&
+      existing.droughtDiagnosis === nextDiag &&
+      existing.overallTier === nextTier &&
+      existing.meanRisk === nextMeanRisk &&
+      existing.hotspotCount === nextHotspots &&
+      existing.isFull10Feature === nextFull10f;
+
+    if (unchanged) return;
+
+    setWatchlistItems((prev) =>
+      upsertWatchlistItem(prev, {
+        id: existing.id,
+        name: existing.name,
+        regionLabel:
+          unifiedRiskSummary?.regionLabels[0] ||
+          ndviResult.meta.regionLabel ||
+          existing.regionLabel,
+        shape: activeShape,
+        status: existing.status,
+        overallTier: nextTier,
+        meanRisk: nextMeanRisk,
+        meanNdvi: nextMeanNdvi,
+        meanNdmi: nextMeanNdmi,
+        droughtDiagnosis: nextDiag,
+        hotspotCount: nextHotspots,
+        isFull10Feature: nextFull10f,
+        lastCheckedAt: new Date().toISOString(),
+      })
+    );
+  }, [
+    activeShape,
+    isNdviAnalyzing,
+    isScoringCovariates,
+    ndviResult,
+    unifiedRiskSummary,
+    localizedHotspots.length,
+    watchlistItems,
   ]);
 
   // Step 2 gate: once Step 1 Current NDVI finishes for a drawn shape,
@@ -602,6 +721,8 @@ export default function App() {
       setGuardrail(ndviGuardrail);
       setNdviErrorMsg(null);
       setNdviResult(null);
+      setShowFieldRoute(false);
+      setSelectedHotspotId(null);
 
       if (shouldFitShape) {
         setFitShapeTrigger((n) => n + 1);
@@ -612,6 +733,119 @@ export default function App() {
       }
     },
     [ensureHighRiskPixelsLoaded, executeNdviAnalyze, ndviParams]
+  );
+
+  const handleSaveCurrentToWatchlist = useCallback(() => {
+    if (!activeShape) return;
+    const regionLabel =
+      unifiedRiskSummary?.regionLabels[0] ||
+      (ndviResult?.status === 'ok' ? ndviResult.meta.regionLabel : '') ||
+      'Uzbekistan ROI';
+    const [minLon, minLat, maxLon, maxLat] = activeShape.bbox;
+    const cLat = ((minLat + maxLat) / 2).toFixed(3);
+    const cLon = ((minLon + maxLon) / 2).toFixed(3);
+    const defaultName =
+      regionLabel && regionLabel !== 'Uzbekistan'
+        ? `${regionLabel} (${cLat}°N, ${cLon}°E)`
+        : `Polygon ${cLat}°N, ${cLon}°E`;
+
+    setWatchlistItems((prev) => {
+      const sig = shapeSignature(activeShape);
+      const existing = prev.find((it) => shapeSignature(it.shape) === sig);
+      if (existing) {
+        return prev;
+      }
+      const nextStatus: WatchlistStatus =
+        unifiedRiskSummary?.overallTier === 'High' ||
+        (ndviResult?.status === 'ok' && ndviResult.droughtAnalysis?.diagnosis === 'canopy_loss_alert')
+          ? 'field_check'
+          : 'monitoring';
+      return upsertWatchlistItem(prev, {
+        name: defaultName,
+        regionLabel,
+        shape: activeShape,
+        status: nextStatus,
+        overallTier: unifiedRiskSummary?.overallTier,
+        meanRisk:
+          unifiedRiskSummary?.meanRisk !== undefined
+            ? Number(unifiedRiskSummary.meanRisk.toFixed(4))
+            : undefined,
+        meanNdvi:
+          ndviResult?.status === 'ok' ? Number(ndviResult.stats.mean.toFixed(3)) : undefined,
+        meanNdmi:
+          ndviResult?.status === 'ok' && ndviResult.ndmiStats
+            ? Number(ndviResult.ndmiStats.mean.toFixed(3))
+            : undefined,
+        droughtDiagnosis:
+          ndviResult?.status === 'ok' ? ndviResult.droughtAnalysis?.diagnosis : undefined,
+        hotspotCount: localizedHotspots.length,
+        isFull10Feature:
+          unifiedRiskSummary?.source === 'atlas' || unifiedRiskSummary?.isRelativeFallback === false,
+        lastCheckedAt: new Date().toISOString(),
+      });
+    });
+  }, [activeShape, unifiedRiskSummary, ndviResult, localizedHotspots.length]);
+
+  const handleSelectWatchlistItem = useCallback(
+    (item: WatchlistItem) => {
+      setIsWatchlistOpen(false);
+      setPage('workbench');
+      setSelectedRegion('all');
+      startSequentialAnalysis(item.shape, true);
+    },
+    [setPage, startSequentialAnalysis]
+  );
+
+  const handleRecheckWatchlistItem = useCallback(
+    (item: WatchlistItem) => {
+      setIsWatchlistOpen(false);
+      setPage('workbench');
+      setSelectedRegion('all');
+      startSequentialAnalysis(item.shape, true);
+    },
+    [setPage, startSequentialAnalysis]
+  );
+
+  const handleFocusHotspot = useCallback((hs: LocalizedHotspot) => {
+    setSelectedHotspotId(hs.id);
+    setShowFieldRoute(true);
+    setFocusTarget((prev) => ({
+      lat: hs.centerLat,
+      lon: hs.centerLon,
+      zoom: 15,
+      trigger: (prev?.trigger ?? 0) + 1,
+    }));
+  }, []);
+
+  const handleExportRoute = useCallback(
+    (format: 'gpx' | 'kml' | 'geojson') => {
+      if (!fieldRoute || fieldRoute.waypoints.length === 0) return;
+      const areaName =
+        unifiedRiskSummary?.regionLabels[0] ||
+        (ndviResult?.status === 'ok' ? ndviResult.meta.regionLabel : '') ||
+        'GreenMount_ROI';
+      const slug = areaName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'route';
+      if (format === 'gpx') {
+        triggerDownload(
+          `greenmount_route_${slug}.gpx`,
+          serializeFieldRouteToGpx(fieldRoute, areaName),
+          'application/gpx+xml;charset=utf-8'
+        );
+      } else if (format === 'kml') {
+        triggerDownload(
+          `greenmount_route_${slug}.kml`,
+          serializeFieldRouteToKml(fieldRoute, areaName),
+          'application/vnd.google-earth.kml+xml;charset=utf-8'
+        );
+      } else {
+        triggerDownload(
+          `greenmount_route_${slug}.geojson`,
+          serializeFieldRouteToGeoJson(fieldRoute, areaName),
+          'application/geo+json;charset=utf-8'
+        );
+      }
+    },
+    [fieldRoute, unifiedRiskSummary, ndviResult]
   );
 
   const handleShapeDrawn = useCallback(
@@ -701,6 +935,8 @@ export default function App() {
     setNdviResult(null);
     setIsNdviAnalyzing(false);
     setNdviErrorMsg(null);
+    setShowFieldRoute(false);
+    setSelectedHotspotId(null);
     setDrawMode('none');
     if (selectedRegion === 'all') {
       setShowGridLayer(false);
@@ -1215,6 +1451,13 @@ export default function App() {
                   onToggleNdviLayer={setShowNdviLayer}
                   onShapeDrawn={handleShapeDrawn}
                   onClearShape={handleClearShape}
+                  hotspots={localizedHotspots}
+                  fieldRoute={fieldRoute}
+                  showFieldRoute={showFieldRoute}
+                  selectedHotspotId={selectedHotspotId}
+                  onSelectHotspot={handleFocusHotspot}
+                  watchlistCount={watchlistItems.length}
+                  onOpenWatchlist={() => setIsWatchlistOpen(true)}
                 />
               </div>
 
@@ -1242,6 +1485,18 @@ export default function App() {
                   onDownloadGeoTiff={(fmt) => void handleDownloadGeoTiff(fmt)}
                   isScoringCovariates={isScoringCovariates}
                   riskSummary={unifiedRiskSummary}
+                  hotspots={localizedHotspots}
+                  fieldRoute={fieldRoute}
+                  showFieldRoute={showFieldRoute}
+                  selectedHotspotId={selectedHotspotId}
+                  onToggleFieldRoute={(next) => {
+                    setShowFieldRoute(next);
+                    if (!next) setSelectedHotspotId(null);
+                  }}
+                  onFocusHotspot={handleFocusHotspot}
+                  onExportRoute={handleExportRoute}
+                  isSavedInWatchlist={isSavedInWatchlist}
+                  onSaveToWatchlist={handleSaveCurrentToWatchlist}
                   onOpenRegionalReport={() => {
                     if (shapeAnalysis?.regions[0]) {
                       setReportRegion(shapeAnalysis.regions[0]);
@@ -1261,6 +1516,28 @@ export default function App() {
           </main>
         </>
       )}
+
+      <WatchlistDrawer
+        lang={lang}
+        isOpen={isWatchlistOpen}
+        items={watchlistItems}
+        onClose={() => setIsWatchlistOpen(false)}
+        onSelectItem={handleSelectWatchlistItem}
+        onRecheckItem={handleRecheckWatchlistItem}
+        onChangeStatus={(id, status) =>
+          setWatchlistItems((prev) => updateWatchlistItemStatus(prev, id, status))
+        }
+        onRemoveItem={(id) =>
+          setWatchlistItems((prev) => removeWatchlistItem(prev, id))
+        }
+        onExportGeoJson={() =>
+          triggerDownload(
+            'greenmount_watchlist.geojson',
+            serializeWatchlistToGeoJson(watchlistItems),
+            'application/geo+json;charset=utf-8'
+          )
+        }
+      />
 
       <PipelineDrawer
         lang={lang}

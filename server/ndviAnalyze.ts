@@ -10,11 +10,18 @@ export interface NdviAnalyzeInput {
   baselineYear?: number | null;
 }
 
+export type DroughtDiagnosis =
+  | 'healthy_canopy'
+  | 'moisture_stress'
+  | 'drought_warning'
+  | 'canopy_loss_alert';
+
 export interface NdviTimePoint {
   date: string;
   sceneId: string;
   cloudCover: number;
   meanNdvi: number;
+  meanNdmi?: number;
   validPixels: number;
 }
 
@@ -26,6 +33,17 @@ export interface NdviVegClassStat {
   pixelCount: number;
   areaHa: number;
   pct: number;
+}
+
+export interface NdviDroughtAnalysis {
+  diagnosis: DroughtDiagnosis;
+  ndviSlopePer30d: number;
+  ndmiSlopePer30d: number;
+  moistureStressSharePct: number;
+  structuralLossHa?: number;
+  droughtStressHa?: number;
+  recoveryHa?: number;
+  meanNdmiDiff?: number;
 }
 
 export interface NdviAnalyzeResponse {
@@ -53,6 +71,13 @@ export interface NdviAnalyzeResponse {
     median: number;
     validPixels: number;
   };
+  ndmiStats?: {
+    mean: number;
+    median: number;
+    stressedVegPct: number;
+    validPixels: number;
+  };
+  droughtAnalysis?: NdviDroughtAnalysis;
   classes: NdviVegClassStat[];
   timeSeries: NdviTimePoint[];
   change?: {
@@ -67,6 +92,7 @@ export interface NdviAnalyzeResponse {
     height: number;
     bbox: [number, number, number, number];
     ndvi: (number | null)[];
+    ndmi?: (number | null)[];
     diff?: (number | null)[];
   };
 }
@@ -285,7 +311,7 @@ async function readSceneNdvi(
   bbox: [number, number, number, number],
   width: number,
   height: number
-): Promise<{ feat: StacFeature; ndvi: Float32Array }> {
+): Promise<{ feat: StacFeature; ndvi: Float32Array; ndmi: Float32Array }> {
   const [minLon, minLat, maxLon, maxLat] = bbox;
   const centerLon = (minLon + maxLon) / 2;
   const centerLat = (minLat + maxLat) / 2;
@@ -294,13 +320,18 @@ async function readSceneNdvi(
   const [maxX, maxY] = proj4('EPSG:4326', utm, [maxLon, maxLat]);
   const utmBox: [number, number, number, number] = [minX, minY, maxX, maxY];
 
-  const [rRas, nRas, sclRas] = await Promise.all([
+  const [rRas, nRas, swirRas, sclRas] = await Promise.all([
     getTiff(feat.assets.red!.href).then((t) =>
       t.readRasters({ bbox: utmBox, width, height, resampleMethod: 'bilinear' })
     ),
     getTiff(feat.assets.nir!.href).then((t) =>
       t.readRasters({ bbox: utmBox, width, height, resampleMethod: 'bilinear' })
     ),
+    feat.assets.swir16?.href
+      ? getTiff(feat.assets.swir16.href)
+          .then((t) => t.readRasters({ bbox: utmBox, width, height, resampleMethod: 'bilinear' }))
+          .catch(() => null)
+      : Promise.resolve(null),
     feat.assets.scl?.href
       ? getTiff(feat.assets.scl.href).then((t) =>
           t.readRasters({ bbox: utmBox, width, height, resampleMethod: 'nearest' })
@@ -310,10 +341,13 @@ async function readSceneNdvi(
 
   const redArr = rRas[0] as ArrayLike<number>;
   const nirArr = nRas[0] as ArrayLike<number>;
+  const swirArr = swirRas ? (swirRas[0] as ArrayLike<number>) : null;
   const sclArr = sclRas ? (sclRas[0] as ArrayLike<number>) : null;
 
   const out = new Float32Array(width * height);
+  const outNdmi = new Float32Array(width * height);
   out.fill(Number.NaN);
+  outNdmi.fill(Number.NaN);
 
   for (let i = 0; i < out.length; i++) {
     if (sclArr && !isSclClear(Number(sclArr[i]))) continue;
@@ -328,9 +362,52 @@ async function readSceneNdvi(
     ) {
       out[i] = Math.max(-1, Math.min(1, (nir - red) / (nir + red)));
     }
+    if (swirArr) {
+      const swir = Number(swirArr[i]);
+      if (
+        Number.isFinite(nir) &&
+        Number.isFinite(swir) &&
+        nir > 0 &&
+        swir > 0 &&
+        nir + swir > 0
+      ) {
+        outNdmi[i] = Math.max(-1, Math.min(1, (nir - swir) / (nir + swir)));
+      }
+    }
   }
 
-  return { feat, ndvi: out };
+  return { feat, ndvi: out, ndmi: outNdmi };
+}
+
+function computeSlopePer30Days(points: Array<{ date: string; val: number }>): number {
+  if (points.length < 2) return 0;
+  const t0 = Date.parse(points[0].date);
+  if (!Number.isFinite(t0)) return 0;
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (const p of points) {
+    const t = Date.parse(p.date);
+    if (!Number.isFinite(t) || !Number.isFinite(p.val)) continue;
+    xs.push((t - t0) / 86_400_000 / 30);
+    ys.push(p.val);
+  }
+  if (xs.length < 2) return 0;
+  let mx = 0;
+  let my = 0;
+  for (let i = 0; i < xs.length; i++) {
+    mx += xs[i];
+    my += ys[i];
+  }
+  mx /= xs.length;
+  my /= ys.length;
+  let num = 0;
+  let den = 0;
+  for (let i = 0; i < xs.length; i++) {
+    const dx = xs[i] - mx;
+    num += dx * (ys[i] - my);
+    den += dx * dx;
+  }
+  return den > 1e-6 ? num / den : 0;
 }
 
 export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnalyzeResponse> {
@@ -453,17 +530,24 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
       : Promise.resolve([]),
   ]);
 
-  // Build time-series per scene
+  // Build time-series per scene (NDVI + SWIR NDMI moisture index)
   const timeSeries: NdviTimePoint[] = [];
   for (const sr of sceneReadings) {
     let sum = 0;
     let cnt = 0;
+    let ndmiSum = 0;
+    let ndmiCnt = 0;
     for (let i = 0; i < totalPixels; i++) {
       if (!insideMask[i]) continue;
       const val = sr.ndvi[i];
       if (Number.isFinite(val)) {
         sum += val;
         cnt++;
+      }
+      const mVal = sr.ndmi[i];
+      if (Number.isFinite(mVal)) {
+        ndmiSum += mVal;
+        ndmiCnt++;
       }
     }
     if (cnt > 0) {
@@ -472,26 +556,35 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
         sceneId: sr.feat.id,
         cloudCover: Number((sr.feat.properties['eo:cloud_cover'] ?? 0).toFixed(1)),
         meanNdvi: Number((sum / cnt).toFixed(4)),
+        ...(ndmiCnt > 0 ? { meanNdmi: Number((ndmiSum / ndmiCnt).toFixed(4)) } : {}),
         validPixels: cnt,
       });
     }
   }
 
-  // Median NDVI composite across scenes
+  // Median NDVI & NDMI composite across scenes
   const ndviRaster: (number | null)[] = new Array(totalPixels).fill(null);
+  const ndmiRaster: (number | null)[] = new Array(totalPixels).fill(null);
   const validValues: number[] = [];
+  const validNdmiValues: number[] = [];
   const counts = [0, 0, 0, 0, 0, 0]; // Bare, Sparse, Grassland, Shrub/Crop, Dense, Very Dense
 
   let sum = 0;
+  let ndmiSumAll = 0;
+  let vegPixelCount = 0;
+  let stressedVegCount = 0;
   let min = Infinity;
   let max = -Infinity;
 
   for (let i = 0; i < totalPixels; i++) {
     if (!insideMask[i]) continue;
     const vals: number[] = [];
+    const mVals: number[] = [];
     for (const sr of sceneReadings) {
       const v = sr.ndvi[i];
       if (Number.isFinite(v)) vals.push(v);
+      const mv = sr.ndmi[i];
+      if (Number.isFinite(mv)) mVals.push(mv);
     }
     if (vals.length === 0) continue;
 
@@ -502,6 +595,17 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
     sum += med;
     if (med < min) min = med;
     if (med > max) max = med;
+
+    if (mVals.length > 0) {
+      const medM = medianOf(mVals);
+      ndmiRaster[i] = Number(medM.toFixed(4));
+      validNdmiValues.push(medM);
+      ndmiSumAll += medM;
+      if (med >= 0.45) {
+        vegPixelCount++;
+        if (medM < 0.0) stressedVegCount++;
+      }
+    }
 
     if (med < 0.1) counts[0]++;
     else if (med < 0.3) counts[1]++;
@@ -569,9 +673,27 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
     pct: Number(((counts[idx] / validCount) * 100).toFixed(1)),
   }));
 
-  // Optional baseline comparison
+  const hasNdmi = validNdmiValues.length > 0;
+  const meanNdmiVal = hasNdmi ? ndmiSumAll / validNdmiValues.length : 0;
+  const medianNdmiVal = hasNdmi ? medianOf([...validNdmiValues]) : 0;
+  const stressedVegPct = vegPixelCount > 0 ? (stressedVegCount / vegPixelCount) * 100 : 0;
+
+  const ndviSlopePer30d = computeSlopePer30Days(
+    timeSeries.map((pt) => ({ date: pt.date, val: pt.meanNdvi }))
+  );
+  const ndmiSlopePer30d = computeSlopePer30Days(
+    timeSeries
+      .filter((pt) => pt.meanNdmi !== undefined)
+      .map((pt) => ({ date: pt.date, val: pt.meanNdmi! }))
+  );
+
+  // Optional baseline comparison (NDVI + NDMI separation)
   let changeObj: NdviAnalyzeResponse['change'] | undefined;
   let diffRaster: (number | null)[] | undefined;
+  let structuralLossHa: number | undefined;
+  let droughtStressHa: number | undefined;
+  let recoveryHa: number | undefined;
+  let meanNdmiDiff: number | undefined;
 
   if (baselineYear && baselineReadings.length > 0) {
     diffRaster = new Array(totalPixels).fill(null);
@@ -579,14 +701,21 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
     let diffCount = 0;
     let declineCount = 0;
     let gainCount = 0;
+    let structuralCount = 0;
+    let droughtCount = 0;
+    let ndmiDiffSum = 0;
+    let ndmiDiffCount = 0;
 
     for (let i = 0; i < totalPixels; i++) {
       const currVal = ndviRaster[i];
       if (currVal === null) continue;
       const bVals: number[] = [];
+      const bNdmiVals: number[] = [];
       for (const br of baselineReadings) {
         const v = br.ndvi[i];
         if (Number.isFinite(v)) bVals.push(v);
+        const mv = br.ndmi[i];
+        if (Number.isFinite(mv)) bNdmiVals.push(mv);
       }
       if (bVals.length === 0) continue;
       const baseMed = medianOf(bVals);
@@ -596,6 +725,24 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
       diffCount++;
       if (diff <= -0.15) declineCount++;
       if (diff >= 0.15) gainCount++;
+
+      const currNdmi = ndmiRaster[i];
+      let dNdmi: number | null = null;
+      if (currNdmi !== null && bNdmiVals.length > 0) {
+        dNdmi = currNdmi - medianOf(bNdmiVals);
+        ndmiDiffSum += dNdmi;
+        ndmiDiffCount++;
+      }
+
+      // Separate structural canopy clearing vs moisture/drought stress
+      if (diff <= -0.20 && (currVal < 0.38 || (dNdmi !== null && dNdmi <= -0.15))) {
+        structuralCount++;
+      } else if (
+        (diff <= -0.05 && diff > -0.20 && dNdmi !== null && dNdmi <= -0.05) ||
+        (diff <= -0.20 && currVal >= 0.38 && (dNdmi === null || dNdmi > -0.15))
+      ) {
+        droughtCount++;
+      }
     }
 
     if (diffCount > 0) {
@@ -607,6 +754,37 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
         gainHa: Number((gainCount * haPerValidPixel).toFixed(2)),
         declinePct: Number(((declineCount / diffCount) * 100).toFixed(1)),
       };
+      structuralLossHa = Number((structuralCount * haPerValidPixel).toFixed(2));
+      droughtStressHa = Number((droughtCount * haPerValidPixel).toFixed(2));
+      recoveryHa = changeObj.gainHa;
+      if (ndmiDiffCount > 0) {
+        meanNdmiDiff = Number((ndmiDiffSum / ndmiDiffCount).toFixed(4));
+      }
+    }
+  }
+
+  let diagnosis: DroughtDiagnosis = 'healthy_canopy';
+  if (structuralLossHa !== undefined && droughtStressHa !== undefined) {
+    if (
+      structuralLossHa > droughtStressHa &&
+      (structuralLossHa >= areaHa * 0.03 || (changeObj?.declinePct ?? 0) >= 8)
+    ) {
+      diagnosis = 'canopy_loss_alert';
+    } else if (droughtStressHa >= areaHa * 0.05 || stressedVegPct >= 35) {
+      diagnosis = 'drought_warning';
+    } else if (stressedVegPct >= 15 || (meanNdmiDiff !== undefined && meanNdmiDiff <= -0.04)) {
+      diagnosis = 'moisture_stress';
+    }
+  } else if (hasNdmi) {
+    if (mean >= 0.45 && meanNdmiVal < -0.05 && stressedVegPct >= 50) {
+      diagnosis = 'drought_warning';
+    } else if (
+      mean >= 0.45 &&
+      (meanNdmiVal < 0.03 || stressedVegPct >= 25 || ndmiSlopePer30d <= -0.06)
+    ) {
+      diagnosis = 'moisture_stress';
+    } else if (mean < 0.35 && meanNdmiVal < -0.08) {
+      diagnosis = 'canopy_loss_alert';
     }
   }
 
@@ -634,6 +812,26 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
       median: Number(median.toFixed(3)),
       validPixels: validCount,
     },
+    ...(hasNdmi
+      ? {
+          ndmiStats: {
+            mean: Number(meanNdmiVal.toFixed(3)),
+            median: Number(medianNdmiVal.toFixed(3)),
+            stressedVegPct: Number(stressedVegPct.toFixed(1)),
+            validPixels: validNdmiValues.length,
+          },
+          droughtAnalysis: {
+            diagnosis,
+            ndviSlopePer30d: Number(ndviSlopePer30d.toFixed(4)),
+            ndmiSlopePer30d: Number(ndmiSlopePer30d.toFixed(4)),
+            moistureStressSharePct: Number(stressedVegPct.toFixed(1)),
+            ...(structuralLossHa !== undefined ? { structuralLossHa } : {}),
+            ...(droughtStressHa !== undefined ? { droughtStressHa } : {}),
+            ...(recoveryHa !== undefined ? { recoveryHa } : {}),
+            ...(meanNdmiDiff !== undefined ? { meanNdmiDiff } : {}),
+          },
+        }
+      : {}),
     classes,
     timeSeries,
     ...(changeObj ? { change: changeObj } : {}),
@@ -642,6 +840,7 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
       height,
       bbox,
       ndvi: ndviRaster,
+      ...(hasNdmi ? { ndmi: ndmiRaster } : {}),
       ...(diffRaster ? { diff: diffRaster } : {}),
     },
   };

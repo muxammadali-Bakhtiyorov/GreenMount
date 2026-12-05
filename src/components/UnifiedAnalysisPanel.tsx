@@ -3,20 +3,26 @@ import {
   Activity,
   AlertTriangle,
   BarChart3,
+  Bookmark,
+  BookmarkCheck,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Crosshair,
   Download,
+  Droplets,
   FileText,
   Loader2,
   RefreshCw,
+  Route,
   ShieldAlert,
   X,
 } from 'lucide-react';
+import type { FieldRouteResult, HotspotCauseHint, LocalizedHotspot } from '../lib/hotspotClusters';
 import { translations, type Language } from '../lib/i18n';
 import { TIER_COLORS } from '../lib/risk2030Data';
 import type { DrawnShape } from '../types/deforestation';
-import type { NdviAnalyzeResult, NdviQueryParams } from '../types/ndvi';
+import type { DroughtDiagnosis, NdviAnalyzeResult, NdviQueryParams } from '../types/ndvi';
 import type { RiskTier } from '../types/risk2030';
 import { NdviClassBarChart, NdviTimeSeriesChart } from './NdviCharts';
 
@@ -49,6 +55,15 @@ interface UnifiedAnalysisPanelProps {
   downloadingFormat: 'ndvi' | 's2' | 'diff' | null;
   onDownloadGeoTiff: (format: 'ndvi' | 's2' | 'diff') => void;
   riskSummary: UnifiedRiskSummary | null;
+  hotspots?: LocalizedHotspot[];
+  fieldRoute?: FieldRouteResult | null;
+  showFieldRoute?: boolean;
+  selectedHotspotId?: string | null;
+  onToggleFieldRoute?: (next: boolean) => void;
+  onFocusHotspot?: (hotspot: LocalizedHotspot) => void;
+  onExportRoute?: (format: 'gpx' | 'kml' | 'geojson') => void;
+  isSavedInWatchlist?: boolean;
+  onSaveToWatchlist?: () => void;
   onOpenRegionalReport: () => void;
   onClear: () => void;
   onMobileSheetExpandChange?: (expanded: boolean) => void;
@@ -71,6 +86,15 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
   downloadingFormat,
   onDownloadGeoTiff,
   riskSummary,
+  hotspots = [],
+  fieldRoute = null,
+  showFieldRoute = false,
+  selectedHotspotId = null,
+  onToggleFieldRoute,
+  onFocusHotspot,
+  onExportRoute,
+  isSavedInWatchlist = false,
+  onSaveToWatchlist,
   onOpenRegionalReport,
   onClear,
   onMobileSheetExpandChange,
@@ -200,6 +224,28 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
             </button>
 
             <div className="flex items-center gap-1 shrink-0">
+              {activeShape && onSaveToWatchlist && (
+                <button
+                  type="button"
+                  onClick={onSaveToWatchlist}
+                  aria-label={isSavedInWatchlist ? t.savedToWatchlist : t.saveToWatchlist}
+                  title={isSavedInWatchlist ? t.savedToWatchlist : t.saveToWatchlist}
+                  className={`h-8 md:h-auto md:px-2 md:py-1.5 px-2 inline-flex items-center justify-center gap-1 rounded-full md:rounded border text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    isSavedInWatchlist
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {isSavedInWatchlist ? (
+                    <BookmarkCheck className="w-3.5 h-3.5 text-emerald-700" />
+                  ) : (
+                    <Bookmark className="w-3.5 h-3.5" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {isSavedInWatchlist ? t.savedToWatchlist : t.saveToWatchlist}
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setExpanded(!isMobileExpanded)}
@@ -369,10 +415,12 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                     </div>
                     <div className="p-2.5 rounded bg-slate-50 border border-slate-200">
                       <div className="font-sans text-[11px] text-slate-500">
-                        {t.min} – {t.max}
+                        {ndviResult.ndmiStats ? t.meanNdmiLabel : `${t.min} – ${t.max}`}
                       </div>
                       <div className="text-sm font-semibold text-slate-900 mt-1">
-                        {ndviResult.stats.min.toFixed(2)}–{ndviResult.stats.max.toFixed(2)}
+                        {ndviResult.ndmiStats
+                          ? ndviResult.ndmiStats.mean.toFixed(2)
+                          : `${ndviResult.stats.min.toFixed(2)}–${ndviResult.stats.max.toFixed(2)}`}
                       </div>
                     </div>
                     <div className="p-2.5 rounded bg-slate-50 border border-slate-200">
@@ -399,6 +447,57 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                       {isVegetated ? t.eligibleVegetated : t.lowVegBlockedMsg}
                     </span>
                   </div>
+
+                  {ndviResult.droughtAnalysis && (() => {
+                    const da = ndviResult.droughtAnalysis;
+                    const diagLabelMap: Record<DroughtDiagnosis, string> = {
+                      healthy_canopy: t.diagnosisHealthy,
+                      moisture_stress: t.diagnosisMoistureStress,
+                      drought_warning: t.diagnosisDroughtWarning,
+                      canopy_loss_alert: t.diagnosisCanopyLoss,
+                    };
+                    const diagTone =
+                      da.diagnosis === 'canopy_loss_alert'
+                        ? 'bg-red-50 border-red-200 text-red-950'
+                        : da.diagnosis === 'drought_warning'
+                          ? 'bg-amber-50 border-amber-200 text-amber-950'
+                          : da.diagnosis === 'moisture_stress'
+                            ? 'bg-sky-50 border-sky-200 text-sky-950'
+                            : 'bg-slate-50 border-slate-200 text-slate-800';
+                    return (
+                      <div className={`rounded border px-3 py-2 space-y-1.5 ${diagTone}`}>
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="font-semibold inline-flex items-center gap-1.5">
+                            <Droplets className="w-3.5 h-3.5 shrink-0" />
+                            {diagLabelMap[da.diagnosis]}
+                          </span>
+                          <span className="font-mono tabular-nums text-[10px]">
+                            {t.stressedCanopyShare}: {da.moistureStressSharePct.toFixed(0)}%
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono tabular-nums text-[10px] opacity-90">
+                          <span>
+                            {t.ndviSlopeLabel}: {da.ndviSlopePer30d >= 0 ? '+' : ''}
+                            {da.ndviSlopePer30d.toFixed(3)}
+                          </span>
+                          <span>
+                            {t.ndmiSlopeLabel}: {da.ndmiSlopePer30d >= 0 ? '+' : ''}
+                            {da.ndmiSlopePer30d.toFixed(3)}
+                          </span>
+                          {da.structuralLossHa !== undefined && (
+                            <span className="text-red-800 font-semibold">
+                              {t.structuralLossLabel}: {da.structuralLossHa.toFixed(1)} ha
+                            </span>
+                          )}
+                          {da.droughtStressHa !== undefined && (
+                            <span className="text-amber-800 font-semibold">
+                              {t.droughtStressLabel}: {da.droughtStressHa.toFixed(1)} ha
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               ) : null}
 
@@ -633,6 +732,129 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                       {t.viewRegionalReport}
                     </button>
                   )}
+
+                  {/* Localized Hotspots & Optimized Field Route */}
+                  <div className="pt-3 border-t border-slate-200 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <h4 className="text-[11px] font-bold text-slate-900 uppercase tracking-wide">
+                        {t.localizedHotspotsTitle}
+                      </h4>
+                      {hotspots.length > 0 && onToggleFieldRoute && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleFieldRoute(!showFieldRoute)}
+                          className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border transition-colors whitespace-nowrap ${
+                            showFieldRoute
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-50'
+                          }`}
+                        >
+                          <Route className="w-3 h-3" />
+                          {showFieldRoute ? t.hideRouteOnMap : t.showRouteOnMap}
+                        </button>
+                      )}
+                    </div>
+
+                    {hotspots.length === 0 ? (
+                      <div className="p-2.5 rounded border border-slate-200 bg-slate-50 text-[11px] text-slate-600">
+                        {t.noLocalizedHotspots}
+                      </div>
+                    ) : (
+                      <>
+                        {fieldRoute && fieldRoute.waypoints.length >= 2 && (
+                          <div className="p-2.5 rounded border border-slate-200 bg-slate-50 space-y-2">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="font-semibold text-slate-800">{t.fieldRouteTitle}</span>
+                              <span className="font-mono tabular-nums text-slate-700">
+                                {fieldRoute.totalDistanceKm.toFixed(2)} km · {fieldRoute.waypoints.length} {t.stopsLabel}
+                              </span>
+                            </div>
+                            {onExportRoute && (
+                              <div className="grid grid-cols-3 gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => onExportRoute('gpx')}
+                                  className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded border border-slate-300 bg-white text-slate-800 font-semibold text-[11px] hover:bg-slate-100 whitespace-nowrap"
+                                >
+                                  <Download className="w-3 h-3" />
+                                  {t.exportGpx}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onExportRoute('kml')}
+                                  className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded border border-slate-300 bg-white text-slate-800 font-semibold text-[11px] hover:bg-slate-100 whitespace-nowrap"
+                                >
+                                  <Download className="w-3 h-3" />
+                                  {t.exportKml}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onExportRoute('geojson')}
+                                  className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded border border-slate-300 bg-white text-slate-800 font-semibold text-[11px] hover:bg-slate-100 whitespace-nowrap"
+                                >
+                                  <Download className="w-3 h-3" />
+                                  {t.exportRouteGeoJson}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+                          {hotspots.map((hs) => {
+                            const causeMap: Record<HotspotCauseHint, string> = {
+                              protected_core_alert: t.causeProtectedCore,
+                              settlement_edge: t.causeSettlementEdge,
+                              cropland_pressure: t.causeCroplandPressure,
+                              moisture_stress: t.causeMoistureStress,
+                              general_risk: t.causeGeneralRisk,
+                            };
+                            const isSelected = selectedHotspotId === hs.id;
+                            return (
+                              <button
+                                key={hs.id}
+                                type="button"
+                                onClick={() => onFocusHotspot?.(hs)}
+                                className={`w-full text-left p-2 rounded border transition-colors flex items-start justify-between gap-2 ${
+                                  isSelected
+                                    ? 'border-sky-500 bg-sky-50/70'
+                                    : 'border-slate-200 bg-white hover:bg-slate-50'
+                                }`}
+                              >
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="flex items-center gap-1.5 text-[11px]">
+                                    <span className="font-mono font-bold text-slate-900">
+                                      #{hs.rank}
+                                    </span>
+                                    <span
+                                      className="font-semibold"
+                                      style={{ color: TIER_COLORS[hs.dominantTier] }}
+                                    >
+                                      {hs.dominantTier}
+                                    </span>
+                                    <span className="text-slate-300">·</span>
+                                    <span className="text-slate-600 truncate">
+                                      {causeMap[hs.causeHint]}
+                                    </span>
+                                  </div>
+                                  <div className="font-mono tabular-nums text-[10px] text-slate-500">
+                                    {hs.centerLat.toFixed(4)}°N, {hs.centerLon.toFixed(4)}°E · ~{hs.estimatedAreaHa.toFixed(2)} ha
+                                    {hs.elevationM !== undefined ? ` · ${hs.elevationM} m` : ''}
+                                  </div>
+                                </div>
+                                <div className="text-right shrink-0 font-mono tabular-nums">
+                                  <div className="text-[11px] font-bold text-slate-900">
+                                    {hs.peakRisk.toFixed(3)}
+                                  </div>
+                                  <Crosshair className="w-3 h-3 text-slate-400 ml-auto mt-0.5" />
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </>
+                    )}
+                  </div>
                 </div>
               )}
             </section>

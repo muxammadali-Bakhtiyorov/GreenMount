@@ -3,11 +3,18 @@ import type { DrawnShape } from './deforestation';
 export type AppMode = 'risk' | 'ndvi';
 export type AppPage = 'workbench' | 'area-info';
 
+export type DroughtDiagnosis =
+  | 'healthy_canopy'
+  | 'moisture_stress'
+  | 'drought_warning'
+  | 'canopy_loss_alert';
+
 export interface NdviTimePoint {
   date: string;
   sceneId: string;
   cloudCover: number;
   meanNdvi: number;
+  meanNdmi?: number;
   validPixels: number;
 }
 
@@ -19,6 +26,17 @@ export interface NdviVegClassStat {
   pixelCount: number;
   areaHa: number;
   pct: number;
+}
+
+export interface NdviDroughtAnalysis {
+  diagnosis: DroughtDiagnosis;
+  ndviSlopePer30d: number;
+  ndmiSlopePer30d: number;
+  moistureStressSharePct: number;
+  structuralLossHa?: number;
+  droughtStressHa?: number;
+  recoveryHa?: number;
+  meanNdmiDiff?: number;
 }
 
 export interface NdviAnalyzeResult {
@@ -46,6 +64,13 @@ export interface NdviAnalyzeResult {
     median: number;
     validPixels: number;
   };
+  ndmiStats?: {
+    mean: number;
+    median: number;
+    stressedVegPct: number;
+    validPixels: number;
+  };
+  droughtAnalysis?: NdviDroughtAnalysis;
   classes: NdviVegClassStat[];
   timeSeries: NdviTimePoint[];
   change?: {
@@ -60,6 +85,7 @@ export interface NdviAnalyzeResult {
     height: number;
     bbox: [number, number, number, number];
     ndvi: (number | null)[];
+    ndmi?: (number | null)[];
     diff?: (number | null)[];
   };
 }

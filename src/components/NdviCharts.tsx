@@ -150,10 +150,15 @@ export const NdviTimeSeriesChart: React.FC<NdviTimeSeriesChartProps> = ({
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
 
-  const vals = points.map((p) => p.meanNdvi);
+  const hasNdmi = points.some((p) => typeof p.meanNdmi === 'number' && Number.isFinite(p.meanNdmi));
+  const vals = points.flatMap((p) =>
+    typeof p.meanNdmi === 'number' && Number.isFinite(p.meanNdmi)
+      ? [p.meanNdvi, p.meanNdmi]
+      : [p.meanNdvi]
+  );
   const rawMin = Math.min(...vals);
   const rawMax = Math.max(...vals);
-  const yMin = Math.max(-0.2, Math.floor((rawMin - 0.08) * 10) / 10);
+  const yMin = Math.max(-0.6, Math.floor((rawMin - 0.08) * 10) / 10);
   const yMax = Math.min(1.0, Math.ceil((rawMax + 0.08) * 10) / 10);
   const span = Math.max(0.1, yMax - yMin);
 
@@ -163,24 +168,49 @@ export const NdviTimeSeriesChart: React.FC<NdviTimeSeriesChartProps> = ({
         ? padLeft + plotW / 2
         : padLeft + (idx / (points.length - 1)) * plotW;
     const y = padTop + plotH - ((pt.meanNdvi - yMin) / span) * plotH;
-    return { x, y, pt };
+    const yNdmi =
+      typeof pt.meanNdmi === 'number' && Number.isFinite(pt.meanNdmi)
+        ? padTop + plotH - ((pt.meanNdmi - yMin) / span) * plotH
+        : null;
+    return { x, y, yNdmi, pt };
   });
 
   const polylinePts = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
+  const ndmiPolylinePts = coords
+    .filter((c) => c.yNdmi !== null)
+    .map((c) => `${c.x.toFixed(1)},${c.yNdmi!.toFixed(1)}`)
+    .join(' ');
   const yTicks = [yMin, yMin + span * 0.5, yMax];
+  const zeroY = yMin <= 0 && yMax >= 0 ? padTop + plotH - ((0 - yMin) / span) * plotH : null;
   const hovered = hoveredIdx !== null ? coords[hoveredIdx] : null;
 
   return (
     <div className="w-full">
-      <div className="flex items-center justify-between gap-2 mb-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
         <span className="text-[11px] font-semibold text-slate-800">
           {t.ndviOverTime} ({points.length} {t.scenesUnit})
         </span>
-        {hovered && (
-          <span className="text-[10px] font-mono text-emerald-800 tabular-nums">
-            {hovered.pt.date} · {hovered.pt.meanNdvi.toFixed(3)} ({hovered.pt.cloudCover}% {t.cloudSuffix})
-          </span>
-        )}
+        <div className="flex items-center gap-2.5 text-[10px] font-mono text-slate-600 tabular-nums">
+          {hovered ? (
+            <span className="text-slate-900 font-semibold">
+              {hovered.pt.date} · NDVI {hovered.pt.meanNdvi.toFixed(3)}
+              {hovered.pt.meanNdmi !== undefined ? ` · NDMI ${hovered.pt.meanNdmi.toFixed(3)}` : ''}
+            </span>
+          ) : (
+            <>
+              <span className="inline-flex items-center gap-1 text-emerald-800">
+                <span className="w-3 h-0.5 bg-[#15803d] inline-block" />
+                NDVI
+              </span>
+              {hasNdmi && (
+                <span className="inline-flex items-center gap-1 text-sky-700">
+                  <span className="w-3 border-t-2 border-dashed border-[#0284c7] inline-block" />
+                  NDMI
+                </span>
+              )}
+            </>
+          )}
+        </div>
       </div>
 
       <svg
@@ -216,12 +246,46 @@ export const NdviTimeSeriesChart: React.FC<NdviTimeSeriesChartProps> = ({
           );
         })}
 
+        {zeroY !== null && (
+          <line
+            x1={padLeft}
+            x2={width - padRight}
+            y1={zeroY}
+            y2={zeroY}
+            stroke="#94a3b8"
+            strokeDasharray="2 3"
+            strokeWidth={0.8}
+          />
+        )}
+
         {coords.length > 1 && (
           <polyline
             fill="none"
             stroke="#15803d"
             strokeWidth={2}
             points={polylinePts}
+          />
+        )}
+
+        {hasNdmi && coords.filter((c) => c.yNdmi !== null).length > 1 && (
+          <polyline
+            fill="none"
+            stroke="#0284c7"
+            strokeWidth={1.75}
+            strokeDasharray="4 3"
+            points={ndmiPolylinePts}
+          />
+        )}
+
+        {hovered && (
+          <line
+            x1={hovered.x}
+            x2={hovered.x}
+            y1={padTop}
+            y2={padTop + plotH}
+            stroke="#94a3b8"
+            strokeWidth={1}
+            strokeDasharray="2 2"
           />
         )}
 
@@ -242,6 +306,18 @@ export const NdviTimeSeriesChart: React.FC<NdviTimeSeriesChartProps> = ({
                   {c.pt.date.slice(5)}
                 </text>
               )}
+              {c.yNdmi !== null && (
+                <circle
+                  cx={c.x}
+                  cy={c.yNdmi}
+                  r={hoveredIdx === idx ? 4.2 : 2.6}
+                  fill={hoveredIdx === idx ? '#0369a1' : '#0284c7'}
+                  stroke="#ffffff"
+                  strokeWidth={1}
+                  className="cursor-pointer"
+                  onMouseEnter={() => setHoveredIdx(idx)}
+                />
+              )}
               <circle
                 cx={c.x}
                 cy={c.y}
@@ -253,7 +329,7 @@ export const NdviTimeSeriesChart: React.FC<NdviTimeSeriesChartProps> = ({
                 onMouseEnter={() => setHoveredIdx(idx)}
               >
                 <title>
-                  {`${c.pt.date}: ${t.mean} NDVI ${c.pt.meanNdvi.toFixed(3)} (${t.cloudSuffix} ${c.pt.cloudCover}%)`}
+                  {`${c.pt.date}: NDVI ${c.pt.meanNdvi.toFixed(3)}${c.pt.meanNdmi !== undefined ? `, NDMI ${c.pt.meanNdmi.toFixed(3)}` : ''} (${t.cloudSuffix} ${c.pt.cloudCover}%)`}
                 </title>
               </circle>
             </g>
