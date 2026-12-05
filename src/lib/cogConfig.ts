@@ -1,4 +1,9 @@
 export const UZ_COVARIATES_VERSION = 'uz-covariates-30m-v1';
+export const DEFAULT_UZ_COG_BASE_URL =
+  'https://pub-6ff67ba87a584b38a0122e92617ea1cc.r2.dev/greenmount-uz-v1';
+export const UZ_COG_BBOX: readonly [number, number, number, number] = [
+  55.499984, 36.799755, 73.600049, 46.000031,
+];
 export const QIYALIK_SLOPE_THRESHOLD_DEG = 15;
 export const MAX_DISTANCE_COVARIATE_M = 50000;
 
@@ -80,9 +85,12 @@ export const COG_BAND_SPECS: Record<CogBandKey, CogBandSpec> = {
 };
 
 export function getCogBaseUrl(): string {
-  const raw = import.meta.env.VITE_COG_BASE_URL;
-  if (typeof raw !== 'string') return '';
-  return raw.trim().replace(/\/+$/, '');
+  const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+  const raw = env?.VITE_COG_BASE_URL;
+  if (typeof raw === 'string' && raw.trim().length > 0) {
+    return raw.trim().replace(/\/+$/, '');
+  }
+  return DEFAULT_UZ_COG_BASE_URL;
 }
 
 export function isCogCovariatesConfigured(): boolean {

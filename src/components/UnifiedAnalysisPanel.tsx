@@ -28,6 +28,7 @@ export interface UnifiedRiskSummary {
   multiRegion: boolean;
   hasRegionOverlap: boolean;
   source: 'atlas' | 'client-ml';
+  isRelativeFallback?: boolean;
   meanRisk?: number;
   maxRisk?: number;
   scoredPixels?: number;
@@ -39,6 +40,7 @@ interface UnifiedAnalysisPanelProps {
   activeShape: DrawnShape | null;
   selectedRegionLabel: string | null;
   isNdviAnalyzing: boolean;
+  isScoringCovariates?: boolean;
   ndviResult: NdviAnalyzeResult | null;
   ndviErrorMsg: string | null;
   ndviParams: NdviQueryParams;
@@ -60,6 +62,7 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
   activeShape,
   selectedRegionLabel,
   isNdviAnalyzing,
+  isScoringCovariates = false,
   ndviResult,
   ndviErrorMsg,
   ndviParams,
@@ -249,7 +252,7 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
 
                 <div className="min-w-0 flex-1">
                   <span className="text-[10px] text-slate-500 block">{t.overallRiskLevel}</span>
-                  {isNdviAnalyzing ? (
+                  {isNdviAnalyzing || isScoringCovariates ? (
                     <span className="text-slate-500 font-medium">...</span>
                   ) : isLowVegetation ? (
                     <span className="text-amber-700 font-semibold truncate block">
@@ -509,6 +512,11 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                 <div className="p-3 rounded bg-slate-50 border border-slate-200 text-slate-500">
                   {t.waitingForNdvi}
                 </div>
+              ) : isScoringCovariates ? (
+                <div className="p-3 rounded bg-sky-50 border border-sky-200 text-sky-900 flex items-center gap-2">
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  <span>{t.scoringCovariatesStatus}</span>
+                </div>
               ) : isLowVegetation ? (
                 <div className="p-3 rounded bg-slate-50 border border-slate-200 flex items-start gap-2 text-slate-700">
                   <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
@@ -528,10 +536,12 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                   <div className="text-[11px] font-medium text-slate-600">
                     {riskSummary.source === 'atlas'
                       ? t.atlasSourceBadge
-                      : t.clientMlSourceBadge}
+                      : riskSummary.isRelativeFallback
+                        ? t.clientMlSourceBadge
+                        : t.clientMlFullSourceBadge}
                   </div>
 
-                  {riskSummary.source === 'client-ml' && (
+                  {riskSummary.source === 'client-ml' && riskSummary.isRelativeFallback && (
                     <div
                       role="note"
                       className="p-2.5 rounded bg-amber-50 border border-amber-200 text-[11px] text-amber-950 flex items-start gap-2 leading-relaxed"
@@ -540,6 +550,19 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                       <div className="space-y-0.5">
                         <div className="font-semibold">{t.clientMlDisclaimerTitle}</div>
                         <p className="text-amber-900/90">{t.clientMlDisclaimerBody}</p>
+                      </div>
+                    </div>
+                  )}
+
+                  {riskSummary.source === 'client-ml' && !riskSummary.isRelativeFallback && (
+                    <div
+                      role="note"
+                      className="p-2.5 rounded bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-950 flex items-start gap-2 leading-relaxed"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0 mt-0.5" />
+                      <div className="space-y-0.5">
+                        <div className="font-semibold">{t.clientMlFullNoteTitle}</div>
+                        <p className="text-emerald-900/90">{t.clientMlFullNoteBody}</p>
                       </div>
                     </div>
                   )}

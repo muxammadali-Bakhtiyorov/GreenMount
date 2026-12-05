@@ -46,6 +46,7 @@ import {
   serializeGrid1KmToGeoJson,
   serializeHighRiskPixelsToCsv,
 } from './lib/risk2030Data';
+import { fetchCogCovariatesForRaster } from './lib/cogCovariates';
 import {
   scoreNdviRasterClientSide,
   type ClientMlRiskResult,
@@ -349,10 +350,42 @@ export default function App() {
 
   const gatedShapeAnalysis = isShapeNdviEligible ? shapeAnalysis : null;
 
-  const clientMlResult = useMemo<ClientMlRiskResult | null>(() => {
-    if (!activeShape || !isShapeNdviEligible || hasRegionOverlap) return null;
-    if (!ndviResult || ndviResult.status !== 'ok') return null;
-    return scoreNdviRasterClientSide(ndviResult, activeShape);
+  const [clientMlResult, setClientMlResult] = useState<ClientMlRiskResult | null>(null);
+  const [isScoringCovariates, setIsScoringCovariates] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!activeShape || !isShapeNdviEligible || hasRegionOverlap || !ndviResult || ndviResult.status !== 'ok') {
+      setClientMlResult(null);
+      setIsScoringCovariates(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    let cancelled = false;
+    setIsScoringCovariates(true);
+
+    fetchCogCovariatesForRaster(
+      ndviResult.raster.bbox,
+      ndviResult.raster.width,
+      ndviResult.raster.height,
+      controller.signal
+    )
+      .then((covariates) => {
+        if (cancelled) return;
+        setClientMlResult(scoreNdviRasterClientSide(ndviResult, activeShape, covariates));
+      })
+      .catch((err: unknown) => {
+        if (cancelled || (err instanceof DOMException && err.name === 'AbortError')) return;
+        setClientMlResult(scoreNdviRasterClientSide(ndviResult, activeShape, null));
+      })
+      .finally(() => {
+        if (!cancelled) setIsScoringCovariates(false);
+      });
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
   }, [activeShape, isShapeNdviEligible, hasRegionOverlap, ndviResult]);
 
   const unifiedRiskSummary = useMemo<UnifiedRiskSummary | null>(() => {
@@ -405,6 +438,7 @@ export default function App() {
         multiRegion: false,
         hasRegionOverlap: false,
         source: 'client-ml',
+        isRelativeFallback: clientMlResult.isRelativeFallback,
         meanRisk: clientMlResult.meanRisk,
         maxRisk: clientMlResult.maxRisk,
         scoredPixels: clientMlResult.scoredPixels,
@@ -739,11 +773,21 @@ export default function App() {
     if (guardrail?.state === 'blocked') return;
     if (clientMlResult && clientMlResult.samplePixels.length > 0) {
       setIsExportOpen(false);
-      const header = 'lon,lat,ndvi2025,risk_score,tier';
-      const rows = clientMlResult.samplePixels.map(
-        (p) => `${p.lon},${p.lat},${p.ndvi2025.toFixed(4)},${p.risk_score.toFixed(4)},${p.tier}`
-      );
-      triggerDownload('client_ml_pixels.csv', [header, ...rows].join('\n'), 'text/csv;charset=utf-8');
+      if (!clientMlResult.isRelativeFallback) {
+        const header =
+          'lon,lat,ndvi2025,risk_score,tier,elevation_m,slope_deg,qiyalik,treecover2000_pct,landcover,protected_flag,dist_settlement_m,dist_cropland_m';
+        const rows = clientMlResult.samplePixels.map(
+          (p) =>
+            `${p.lon},${p.lat},${p.ndvi2025.toFixed(4)},${p.risk_score.toFixed(4)},${p.tier},${p.elevation ?? ''},${p.slope ?? ''},${p.qiyalik ?? ''},${p.treecover2000 ?? ''},${p.landcover ?? ''},${p.protected_flag ?? ''},${p.dist_settlement_m ?? ''},${p.dist_cropland_m ?? ''}`
+        );
+        triggerDownload('client_ml_pixels_10f.csv', [header, ...rows].join('\n'), 'text/csv;charset=utf-8');
+      } else {
+        const header = 'lon,lat,ndvi2025,risk_score,tier';
+        const rows = clientMlResult.samplePixels.map(
+          (p) => `${p.lon},${p.lat},${p.ndvi2025.toFixed(4)},${p.risk_score.toFixed(4)},${p.tier}`
+        );
+        triggerDownload('client_ml_pixels.csv', [header, ...rows].join('\n'), 'text/csv;charset=utf-8');
+      }
     }
   }, [clientMlResult, guardrail?.state]);
 
@@ -1084,6 +1128,7 @@ export default function App() {
           activeShape={activeShape}
           shapeAnalysis={gatedShapeAnalysis}
           clientMlResult={clientMlResult}
+          isScoringCovariates={isScoringCovariates}
           ndviResult={ndviResult}
           isNdviAnalyzing={isNdviAnalyzing}
           downloadingFormat={downloadingFormat}
@@ -1195,6 +1240,7 @@ export default function App() {
                   }}
                   downloadingFormat={downloadingFormat}
                   onDownloadGeoTiff={(fmt) => void handleDownloadGeoTiff(fmt)}
+                  isScoringCovariates={isScoringCovariates}
                   riskSummary={unifiedRiskSummary}
                   onOpenRegionalReport={() => {
                     if (shapeAnalysis?.regions[0]) {

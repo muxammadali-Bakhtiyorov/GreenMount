@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   Check,
+  CheckCircle2,
   Copy,
   Crosshair,
   Download,
@@ -61,6 +62,7 @@ interface AreaInfoPageProps {
   activeShape: DrawnShape | null;
   shapeAnalysis?: ShapeRiskAnalysis | null;
   clientMlResult?: ClientMlRiskResult | null;
+  isScoringCovariates?: boolean;
   ndviResult: NdviAnalyzeResult | null;
   isNdviAnalyzing: boolean;
   downloadingFormat: 'ndvi' | 's2' | 'diff' | null;
@@ -104,6 +106,7 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
   activeShape,
   shapeAnalysis = null,
   clientMlResult = null,
+  isScoringCovariates = false,
   ndviResult,
   isNdviAnalyzing,
   downloadingFormat,
@@ -1002,19 +1005,41 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                   )}
                 </div>
               </div>
+            ) : isScoringCovariates ? (
+              <div className="p-3 rounded bg-sky-50 border border-sky-200 text-xs text-sky-900 flex items-center gap-2">
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                <span>{t.scoringCovariatesStatus}</span>
+              </div>
             ) : clientMlResult ? (
               <div className="space-y-4">
-                <div className="text-xs font-medium text-slate-600">{t.clientMlSourceBadge}</div>
-                <div
-                  role="note"
-                  className="p-3 rounded bg-amber-50 border border-amber-200 text-xs text-amber-950 flex items-start gap-2.5 leading-relaxed"
-                >
-                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                  <div className="space-y-0.5">
-                    <div className="font-semibold">{t.clientMlDisclaimerTitle}</div>
-                    <p className="text-amber-900/90">{t.clientMlDisclaimerBody}</p>
-                  </div>
+                <div className="text-xs font-medium text-slate-600">
+                  {clientMlResult.isRelativeFallback
+                    ? t.clientMlSourceBadge
+                    : t.clientMlFullSourceBadge}
                 </div>
+                {clientMlResult.isRelativeFallback ? (
+                  <div
+                    role="note"
+                    className="p-3 rounded bg-amber-50 border border-amber-200 text-xs text-amber-950 flex items-start gap-2.5 leading-relaxed"
+                  >
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <div className="font-semibold">{t.clientMlDisclaimerTitle}</div>
+                      <p className="text-amber-900/90">{t.clientMlDisclaimerBody}</p>
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    role="note"
+                    className="p-3 rounded bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 flex items-start gap-2.5 leading-relaxed"
+                  >
+                    <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <div className="font-semibold">{t.clientMlFullNoteTitle}</div>
+                      <p className="text-emerald-900/90">{t.clientMlFullNoteBody}</p>
+                    </div>
+                  </div>
+                )}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs font-mono tabular-nums">
                   <div className="p-3 rounded bg-slate-50 border border-slate-200">
                     <div className="text-slate-500 font-sans">{t.overallRiskLevel}</div>

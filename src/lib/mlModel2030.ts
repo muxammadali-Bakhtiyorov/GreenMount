@@ -1,6 +1,7 @@
 import type { DrawnShape } from '../types/deforestation';
 import type { NdviAnalyzeResult } from '../types/ndvi';
 import type { RiskTier } from '../types/risk2030';
+import type { CogCovariateGrid } from './cogCovariates';
 
 export interface MlModelParams2030 {
   num: readonly string[];
@@ -254,6 +255,14 @@ export interface ClientScoredPixel {
   ndvi2025: number;
   risk_score: number;
   tier: RiskTier;
+  elevation?: number;
+  slope?: number;
+  qiyalik?: number;
+  treecover2000?: number;
+  landcover?: number;
+  protected_flag?: number;
+  dist_settlement_m?: number;
+  dist_cropland_m?: number;
 }
 
 export interface ClientMlRiskResult {
@@ -263,7 +272,7 @@ export interface ClientMlRiskResult {
   bbox: [number, number, number, number];
   /** Per-pixel risk_score (null when pixel is outside polygon, cloud-masked, or NDVI < 0.45) */
   scores: (number | null)[];
-  /** Per-pixel classified RiskTier (relative within-area quantiles when NDVI-only fallback) */
+  /** Per-pixel classified RiskTier (calibrated atlas thresholds when R2 covariates loaded; relative quantiles on fallback) */
   tiers: (RiskTier | null)[];
   scoredPixels: number;
   totalValidPixels: number;
@@ -284,14 +293,19 @@ export const MIN_FOREST_PIXEL_NDVI = 0.45;
 
 export function scoreNdviRasterClientSide(
   ndviResult: NdviAnalyzeResult,
-  shape: DrawnShape
+  shape: DrawnShape,
+  covariates?: CogCovariateGrid | null
 ): ClientMlRiskResult | null {
   if (ndviResult.status !== 'ok') return null;
   const { width, height, bbox, ndvi } = ndviResult.raster;
   if (width <= 0 || height <= 0 || ndvi.length === 0) return null;
 
-  const [minLon, minLat, maxLon, maxLat] = bbox;
   const total = width * height;
+  const hasFullCovariates = Boolean(
+    covariates && covariates.width === width && covariates.height === height
+  );
+
+  const [minLon, minLat, maxLon, maxLat] = bbox;
   const scores = new Array<number | null>(total).fill(null);
   const tiers = new Array<RiskTier | null>(total).fill(null);
   const tierCounts: Record<RiskTier, number> = {
@@ -306,7 +320,6 @@ export function scoreNdviRasterClientSide(
   let minRisk = Infinity;
   let maxRisk = -Infinity;
 
-  // Cache riskScore by rounded NDVI (0.0001 precision) so 200k+ pixels score in < 5ms
   const scoreMemo = new Map<number, number>();
   const forestEntries: Array<{ idx: number; ndvi: number; score: number }> = [];
 
@@ -316,11 +329,37 @@ export function scoreNdviRasterClientSide(
     totalValidPixels++;
     if (val < MIN_FOREST_PIXEL_NDVI) continue;
 
-    const key = Math.round(val * 10000);
-    let s = scoreMemo.get(key);
-    if (s === undefined) {
-      s = riskScore(P, pixelRow({ ndvi: val }));
-      scoreMemo.set(key, s);
+    let s: number;
+    if (hasFullCovariates && covariates) {
+      const slopeVal = covariates.slope[i];
+      const qiyalikVal = Number.isFinite(slopeVal)
+        ? slopeVal >= covariates.qiyalikThresholdDeg
+          ? 1
+          : 0
+        : NaN;
+
+      s = riskScore(
+        P,
+        pixelRow({
+          ndvi: val,
+          elevation: covariates.elevation[i],
+          aspect: covariates.aspect[i],
+          dist_settlement_m: covariates.dist_settlement_m[i],
+          dist_cropland_m: covariates.dist_cropland_m[i],
+          treecover2000: covariates.treecover2000[i],
+          qiyalik: qiyalikVal,
+          protected_flag: covariates.protected_flag[i],
+          landcover: covariates.landcover[i],
+        })
+      );
+    } else {
+      const key = Math.round(val * 10000);
+      let cached = scoreMemo.get(key);
+      if (cached === undefined) {
+        cached = riskScore(P, pixelRow({ ndvi: val }));
+        scoreMemo.set(key, cached);
+      }
+      s = cached;
     }
 
     scores[i] = s;
@@ -333,16 +372,13 @@ export function scoreNdviRasterClientSide(
   const scoredPixels = forestEntries.length;
   if (scoredPixels === 0) return null;
 
-  // Assign relative within-area tiers across forested pixels (NDVI >= 0.45):
-  // Top 10% = High, 70-90th pct = Elevated, 40-70th pct = Medium, bottom 40% = Low.
-  // If all forested pixels share an identical score, avoid painting the whole forest red.
-  const hasVariance = scoredPixels >= 2 && maxRisk - minRisk >= 1e-6;
   let p90 = Infinity;
   let p70 = Infinity;
   let p40 = Infinity;
   let strictHigh = false;
+  const hasVariance = scoredPixels >= 2 && maxRisk - minRisk >= 1e-6;
 
-  if (hasVariance) {
+  if (!hasFullCovariates && hasVariance) {
     const sorted = forestEntries.map((e) => e.score).sort((a, b) => a - b);
     p90 = sorted[Math.floor((scoredPixels - 1) * 0.9)];
     p70 = sorted[Math.floor((scoredPixels - 1) * 0.7)];
@@ -366,7 +402,10 @@ export function scoreNdviRasterClientSide(
   for (let k = 0; k < scoredPixels; k++) {
     const entry = forestEntries[k];
     let tier: RiskTier = 'Low';
-    if (hasVariance) {
+
+    if (hasFullCovariates) {
+      tier = classifyRiskScoreTier(entry.score);
+    } else if (hasVariance) {
       const isHigh = strictHigh ? entry.score > p90 : entry.score >= p90;
       if (isHigh) {
         tier = 'High';
@@ -386,13 +425,27 @@ export function scoreNdviRasterClientSide(
         const col = entry.idx % width;
         const lon = minLon + ((col + 0.5) / width) * (maxLon - minLon);
         const lat = maxLat - ((row + 0.5) / height) * (maxLat - minLat);
-        samplePixels.push({
+        const px: ClientScoredPixel = {
           lon: Number(lon.toFixed(6)),
           lat: Number(lat.toFixed(6)),
           ndvi2025: entry.ndvi,
           risk_score: Number(entry.score.toFixed(4)),
           tier,
-        });
+        };
+        if (hasFullCovariates && covariates) {
+          const i = entry.idx;
+          if (Number.isFinite(covariates.elevation[i])) px.elevation = Math.round(covariates.elevation[i]);
+          if (Number.isFinite(covariates.slope[i])) {
+            px.slope = Math.round(covariates.slope[i]);
+            px.qiyalik = px.slope >= covariates.qiyalikThresholdDeg ? 1 : 0;
+          }
+          if (Number.isFinite(covariates.treecover2000[i])) px.treecover2000 = Math.round(covariates.treecover2000[i]);
+          if (Number.isFinite(covariates.landcover[i])) px.landcover = Math.round(covariates.landcover[i]);
+          if (Number.isFinite(covariates.protected_flag[i])) px.protected_flag = Math.round(covariates.protected_flag[i]);
+          if (Number.isFinite(covariates.dist_settlement_m[i])) px.dist_settlement_m = Math.round(covariates.dist_settlement_m[i]);
+          if (Number.isFinite(covariates.dist_cropland_m[i])) px.dist_cropland_m = Math.round(covariates.dist_cropland_m[i]);
+        }
+        samplePixels.push(px);
       }
     }
   }
@@ -400,10 +453,19 @@ export function scoreNdviRasterClientSide(
   const meanRisk = sumRisk / scoredPixels;
   const highSharePct = (tierCounts.High / scoredPixels) * 100;
   const highElevPct = ((tierCounts.High + tierCounts.Elevated) / scoredPixels) * 100;
+  const medPlusPct = ((tierCounts.High + tierCounts.Elevated + tierCounts.Medium) / scoredPixels) * 100;
   const scoreSpread = maxRisk - minRisk;
 
   let overallTier: RiskTier = 'Low';
-  if (tierCounts.High > 0) {
+  if (hasFullCovariates) {
+    if (tierCounts.High > 0 && highSharePct >= 15) {
+      overallTier = 'High';
+    } else if (tierCounts.High + tierCounts.Elevated > 0 && (highElevPct >= 25 || highSharePct >= 5)) {
+      overallTier = 'Elevated';
+    } else if (medPlusPct >= 25 || highElevPct >= 5) {
+      overallTier = 'Medium';
+    }
+  } else if (tierCounts.High > 0) {
     overallTier = scoreSpread >= 0.15 ? 'Elevated' : 'Medium';
   }
 
@@ -423,8 +485,8 @@ export function scoreNdviRasterClientSide(
     highElevPct,
     overallTier,
     samplePixels,
-    isRelativeFallback: true,
-    imputedCovariates: 9,
+    isRelativeFallback: !hasFullCovariates,
+    imputedCovariates: hasFullCovariates ? 0 : 9,
     minForestNdvi: MIN_FOREST_PIXEL_NDVI,
   };
 }
