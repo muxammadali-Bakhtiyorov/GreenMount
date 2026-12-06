@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { translations, type Language } from '../lib/i18n';
-import type { NdviTimePoint, NdviVegClassStat } from '../types/ndvi';
+import type { NdviTimePoint, NdviVegClassStat, SeasonalBaselineStats } from '../types/ndvi';
 
 interface NdviClassBarChartProps {
   classes: NdviVegClassStat[];
@@ -122,12 +122,14 @@ export const NdviClassBarChart: React.FC<NdviClassBarChartProps> = ({
 
 interface NdviTimeSeriesChartProps {
   points: NdviTimePoint[];
+  seasonalBaseline?: SeasonalBaselineStats;
   height?: number;
   lang?: Language;
 }
 
 export const NdviTimeSeriesChart: React.FC<NdviTimeSeriesChartProps> = ({
   points,
+  seasonalBaseline,
   height = 170,
   lang = 'en',
 }) => {
@@ -156,21 +158,29 @@ export const NdviTimeSeriesChart: React.FC<NdviTimeSeriesChartProps> = ({
       ? [p.meanNdvi, p.meanNdmi]
       : [p.meanNdvi]
   );
+  if (seasonalBaseline) {
+    vals.push(seasonalBaseline.ndvi.p25, seasonalBaseline.ndvi.p75, seasonalBaseline.ndvi.median);
+    if (hasNdmi && seasonalBaseline.ndmi) {
+      vals.push(seasonalBaseline.ndmi.median);
+    }
+  }
   const rawMin = Math.min(...vals);
   const rawMax = Math.max(...vals);
   const yMin = Math.max(-0.6, Math.floor((rawMin - 0.08) * 10) / 10);
   const yMax = Math.min(1.0, Math.ceil((rawMax + 0.08) * 10) / 10);
   const span = Math.max(0.1, yMax - yMin);
 
+  const yFor = (val: number) => padTop + plotH - ((val - yMin) / span) * plotH;
+
   const coords = points.map((pt, idx) => {
     const x =
       points.length === 1
         ? padLeft + plotW / 2
         : padLeft + (idx / (points.length - 1)) * plotW;
-    const y = padTop + plotH - ((pt.meanNdvi - yMin) / span) * plotH;
+    const y = yFor(pt.meanNdvi);
     const yNdmi =
       typeof pt.meanNdmi === 'number' && Number.isFinite(pt.meanNdmi)
-        ? padTop + plotH - ((pt.meanNdmi - yMin) / span) * plotH
+        ? yFor(pt.meanNdmi)
         : null;
     return { x, y, yNdmi, pt };
   });
@@ -181,8 +191,13 @@ export const NdviTimeSeriesChart: React.FC<NdviTimeSeriesChartProps> = ({
     .map((c) => `${c.x.toFixed(1)},${c.yNdmi!.toFixed(1)}`)
     .join(' ');
   const yTicks = [yMin, yMin + span * 0.5, yMax];
-  const zeroY = yMin <= 0 && yMax >= 0 ? padTop + plotH - ((0 - yMin) / span) * plotH : null;
+  const zeroY = yMin <= 0 && yMax >= 0 ? yFor(0) : null;
   const hovered = hoveredIdx !== null ? coords[hoveredIdx] : null;
+
+  const bandTopY = seasonalBaseline ? yFor(seasonalBaseline.ndvi.p75) : null;
+  const bandBotY = seasonalBaseline ? yFor(seasonalBaseline.ndvi.p25) : null;
+  const normMedY = seasonalBaseline ? yFor(seasonalBaseline.ndvi.median) : null;
+  const ndmiNormY = hasNdmi && seasonalBaseline?.ndmi ? yFor(seasonalBaseline.ndmi.median) : null;
 
   return (
     <div className="w-full">
@@ -190,7 +205,7 @@ export const NdviTimeSeriesChart: React.FC<NdviTimeSeriesChartProps> = ({
         <span className="text-[11px] font-semibold text-slate-800">
           {t.ndviOverTime} ({points.length} {t.scenesUnit})
         </span>
-        <div className="flex items-center gap-2.5 text-[10px] font-mono text-slate-600 tabular-nums">
+        <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono text-slate-600 tabular-nums">
           {hovered ? (
             <span className="text-slate-900 font-semibold">
               {hovered.pt.date} · NDVI {hovered.pt.meanNdvi.toFixed(3)}
@@ -202,6 +217,12 @@ export const NdviTimeSeriesChart: React.FC<NdviTimeSeriesChartProps> = ({
                 <span className="w-3 h-0.5 bg-[#15803d] inline-block" />
                 NDVI
               </span>
+              {seasonalBaseline && (
+                <span className="inline-flex items-center gap-1 text-emerald-700">
+                  <span className="w-2.5 h-2 bg-emerald-200 border border-emerald-500/40 inline-block" />
+                  2021–2025
+                </span>
+              )}
               {hasNdmi && (
                 <span className="inline-flex items-center gap-1 text-sky-700">
                   <span className="w-3 border-t-2 border-dashed border-[#0284c7] inline-block" />
@@ -220,8 +241,19 @@ export const NdviTimeSeriesChart: React.FC<NdviTimeSeriesChartProps> = ({
         aria-label={t.ndviOverTime}
         onMouseLeave={() => setHoveredIdx(null)}
       >
+        {bandTopY !== null && bandBotY !== null && (
+          <rect
+            x={padLeft}
+            y={Math.min(bandTopY, bandBotY)}
+            width={plotW}
+            height={Math.max(2, Math.abs(bandBotY - bandTopY))}
+            fill="#bbf7d0"
+            fillOpacity={0.38}
+          />
+        )}
+
         {yTicks.map((tick, idx) => {
-          const y = padTop + plotH - ((tick - yMin) / span) * plotH;
+          const y = yFor(tick);
           return (
             <g key={idx}>
               <line
@@ -255,6 +287,32 @@ export const NdviTimeSeriesChart: React.FC<NdviTimeSeriesChartProps> = ({
             stroke="#94a3b8"
             strokeDasharray="2 3"
             strokeWidth={0.8}
+          />
+        )}
+
+        {normMedY !== null && (
+          <line
+            x1={padLeft}
+            x2={width - padRight}
+            y1={normMedY}
+            y2={normMedY}
+            stroke="#166534"
+            strokeDasharray="3 3"
+            strokeWidth={1}
+            strokeOpacity={0.75}
+          />
+        )}
+
+        {ndmiNormY !== null && (
+          <line
+            x1={padLeft}
+            x2={width - padRight}
+            y1={ndmiNormY}
+            y2={ndmiNormY}
+            stroke="#0369a1"
+            strokeDasharray="2 3"
+            strokeWidth={0.9}
+            strokeOpacity={0.55}
           />
         )}
 

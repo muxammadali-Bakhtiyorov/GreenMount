@@ -2,7 +2,11 @@ import { fromUrl, type GeoTIFF } from 'geotiff';
 import {
   COG_BAND_SPECS,
   getCogBandUrls,
+  getCogBaseUrl,
+  getCogManifestUrl,
+  getOptionalHansenLossyearUrl,
   isCogCovariatesConfigured,
+  OPTIONAL_HANSEN_LOSSYEAR_SPEC,
   QIYALIK_SLOPE_THRESHOLD_DEG,
   UZ_COG_BBOX,
   type CogBandKey,
@@ -20,10 +24,12 @@ export interface CogCovariateGrid {
   landcover: Float32Array;
   dist_settlement_m: Float32Array;
   dist_cropland_m: Float32Array;
+  hansen_lossyear?: Float32Array;
   qiyalikThresholdDeg: number;
 }
 
 const tiffPromiseCache = new Map<string, Promise<GeoTIFF>>();
+const manifestOptionalBandCache = new Map<string, Promise<boolean>>();
 
 function getCachedTiff(url: string): Promise<GeoTIFF> {
   let promise = tiffPromiseCache.get(url);
@@ -35,6 +41,38 @@ function getCachedTiff(url: string): Promise<GeoTIFF> {
     tiffPromiseCache.set(url, promise);
   }
   return promise;
+}
+
+async function hasOptionalHansenBandInManifest(baseUrl: string): Promise<boolean> {
+  let cached = manifestOptionalBandCache.get(baseUrl);
+  if (!cached) {
+    cached = (async () => {
+      const manifestUrl = getCogManifestUrl(baseUrl);
+      if (!manifestUrl) return false;
+      try {
+        const res = await fetch(manifestUrl, { method: 'GET' });
+        if (!res.ok) return false;
+        const json = (await res.json()) as {
+          bands?: Record<string, unknown>;
+          layers?: Record<string, unknown> | string[];
+        };
+        if (json?.bands && typeof json.bands === 'object' && 'hansen_lossyear' in json.bands) {
+          return true;
+        }
+        if (Array.isArray(json?.layers)) {
+          return json.layers.includes('hansen_lossyear') || json.layers.includes(OPTIONAL_HANSEN_LOSSYEAR_SPEC.filename);
+        }
+        if (json?.layers && typeof json.layers === 'object' && 'hansen_lossyear' in json.layers) {
+          return true;
+        }
+        return false;
+      } catch {
+        return false;
+      }
+    })();
+    manifestOptionalBandCache.set(baseUrl, cached);
+  }
+  return cached;
 }
 
 export function intersectsUzCogCoverage(bbox: [number, number, number, number]): boolean {
@@ -154,7 +192,8 @@ export async function fetchCogCovariatesDetailed(
   if (!intersectsUzCogCoverage(bbox)) {
     return { status: 'outside_coverage' };
   }
-  const urls = getCogBandUrls();
+  const baseUrl = getCogBaseUrl();
+  const urls = getCogBandUrls(baseUrl);
   if (!urls) {
     return { status: 'error', message: 'R2 COG band URLs unavailable' };
   }
@@ -165,16 +204,41 @@ export async function fetchCogCovariatesDetailed(
 
   const expectedLength = width * height;
   const bandKeys = Object.keys(COG_BAND_SPECS) as CogBandKey[];
+  const hansenLossUrl = getOptionalHansenLossyearUrl(baseUrl);
 
   let entries: (readonly [CogBandKey, Float32Array])[];
+  let hansenLossArr: Float32Array | undefined;
   try {
-    entries = await Promise.all(
-      bandKeys.map(async (key) => {
-        const spec = COG_BAND_SPECS[key];
-        const bandData = await readCogBandWithRetry(urls[key], bbox, width, height, spec.nodata);
-        return [key, normalizeBandArray(bandData, spec.nodata, expectedLength)] as const;
-      })
-    );
+    const [coreEntries, hasHansen] = await Promise.all([
+      Promise.all(
+        bandKeys.map(async (key) => {
+          const spec = COG_BAND_SPECS[key];
+          const bandData = await readCogBandWithRetry(urls[key], bbox, width, height, spec.nodata);
+          return [key, normalizeBandArray(bandData, spec.nodata, expectedLength)] as const;
+        })
+      ),
+      hansenLossUrl ? hasOptionalHansenBandInManifest(baseUrl) : Promise.resolve(false),
+    ]);
+    entries = coreEntries;
+
+    if (hasHansen && hansenLossUrl && !signal?.aborted) {
+      try {
+        const rawLoss = await readCogBandWithRetry(
+          hansenLossUrl,
+          bbox,
+          width,
+          height,
+          OPTIONAL_HANSEN_LOSSYEAR_SPEC.nodata
+        );
+        hansenLossArr = normalizeBandArray(
+          rawLoss,
+          OPTIONAL_HANSEN_LOSSYEAR_SPEC.nodata,
+          expectedLength
+        );
+      } catch {
+        hansenLossArr = undefined;
+      }
+    }
   } catch (err: unknown) {
     const isAbort =
       signal?.aborted ||
@@ -223,6 +287,7 @@ export async function fetchCogCovariatesDetailed(
       landcover: byKey.landcover,
       dist_settlement_m: byKey.dist_settlement_m,
       dist_cropland_m: byKey.dist_cropland_m,
+      ...(hansenLossArr ? { hansen_lossyear: hansenLossArr } : {}),
       qiyalikThresholdDeg: QIYALIK_SLOPE_THRESHOLD_DEG,
     },
   };

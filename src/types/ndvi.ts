@@ -28,6 +28,16 @@ export interface NdviVegClassStat {
   pct: number;
 }
 
+export interface SeasonalBaselineStats {
+  yearsUsed: number[];
+  monthsWindow: string;
+  sampleCount: number;
+  ndvi: { median: number; p25: number; p75: number; min: number; max: number };
+  ndmi?: { median: number; p25: number; p75: number; min: number; max: number };
+  ndviAnomalyVsNorm?: number;
+  ndmiAnomalyVsNorm?: number;
+}
+
 export interface NdviDroughtAnalysis {
   diagnosis: DroughtDiagnosis;
   ndviSlopePer30d: number;
@@ -37,6 +47,8 @@ export interface NdviDroughtAnalysis {
   droughtStressHa?: number;
   recoveryHa?: number;
   meanNdmiDiff?: number;
+  seasonalNormDiff?: number;
+  ndmiNormDiff?: number;
 }
 
 export interface NdviAnalyzeResult {
@@ -71,6 +83,7 @@ export interface NdviAnalyzeResult {
     validPixels: number;
   };
   droughtAnalysis?: NdviDroughtAnalysis;
+  seasonalBaseline?: SeasonalBaselineStats;
   classes: NdviVegClassStat[];
   timeSeries: NdviTimePoint[];
   change?: {

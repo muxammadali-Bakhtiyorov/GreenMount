@@ -13,14 +13,18 @@ import {
   Droplets,
   FileText,
   Loader2,
+  Printer,
   RefreshCw,
   Route,
   ShieldAlert,
   X,
 } from 'lucide-react';
 import type { CogFallbackReason } from '../lib/cogCovariates';
+import { buildFieldBriefMarkdown } from '../lib/fieldBrief';
 import type { FieldRouteResult, HotspotCauseHint, LocalizedHotspot } from '../lib/hotspotClusters';
 import { translations, type Language } from '../lib/i18n';
+import { determineVegetationMode, type VegetationMode } from '../lib/mlModel2030';
+import { triggerDownload } from '../lib/predictions';
 import { TIER_COLORS } from '../lib/risk2030Data';
 import type { DrawnShape } from '../types/deforestation';
 import type { DroughtDiagnosis, NdviAnalyzeResult, NdviQueryParams } from '../types/ndvi';
@@ -41,6 +45,9 @@ export interface UnifiedRiskSummary {
   maxRisk?: number;
   scoredPixels?: number;
   tierCounts?: Record<RiskTier, number>;
+  vegetationMode?: VegetationMode;
+  priorLossPixels?: number;
+  modelVersion?: string;
 }
 
 interface UnifiedAnalysisPanelProps {
@@ -72,7 +79,6 @@ interface UnifiedAnalysisPanelProps {
 }
 
 const BASELINE_YEARS = [2020, 2021, 2022, 2023, 2024];
-export const NDVI_ELIGIBILITY_THRESHOLD = 0.45;
 
 export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
   lang,
@@ -125,10 +131,12 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
 
   const ndviOk = ndviResult?.status === 'ok';
   const meanNdvi = ndviOk ? ndviResult.stats.mean : null;
-  const isVegetated = meanNdvi !== null && meanNdvi >= NDVI_ELIGIBILITY_THRESHOLD;
+  const vegMode = meanNdvi !== null ? determineVegetationMode(meanNdvi) : null;
+  const isVegetated = vegMode !== null && vegMode !== 'bare';
+  const isAridMode = vegMode === 'arid_saxaul';
   const isLowVegetation =
     !isNdviAnalyzing &&
-    ((ndviResult?.status === 'ok' && ndviResult.stats.mean < NDVI_ELIGIBILITY_THRESHOLD) ||
+    ((ndviResult?.status === 'ok' && determineVegetationMode(ndviResult.stats.mean) === 'bare') ||
       ndviResult?.status === 'empty');
 
   const renderTakeaway = (summary: UnifiedRiskSummary) => {
@@ -168,12 +176,12 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
         <div
           aria-hidden="true"
           onClick={() => setExpanded(false)}
-          className="md:hidden fixed inset-0 z-[490] bg-slate-900/35 backdrop-blur-[1px]"
+          className="no-print md:hidden fixed inset-0 z-[490] bg-slate-900/35 backdrop-blur-[1px]"
         />
       )}
       <aside
         aria-label={t.drawnAnalysisTitle}
-        className={`fixed inset-x-0 bottom-0 z-[500] h-[80dvh] rounded-t-3xl border-t border-slate-200 bg-white shadow-[0_-10px_32px_rgba(15,23,42,0.16)] flex flex-col overflow-hidden transition-transform duration-200 ease-out md:static md:inset-auto md:z-auto md:h-auto md:w-[360px] lg:w-[390px] xl:w-[410px] shrink-0 md:rounded-md md:border md:shadow-none md:translate-y-0 md:max-h-[calc(72vh+56px)] ${
+        className={`no-print fixed inset-x-0 bottom-0 z-[500] h-[80dvh] rounded-t-3xl border-t border-slate-200 bg-white shadow-[0_-10px_32px_rgba(15,23,42,0.16)] flex flex-col overflow-hidden transition-transform duration-200 ease-out md:static md:inset-auto md:z-auto md:h-auto md:w-[360px] lg:w-[390px] xl:w-[410px] shrink-0 md:rounded-md md:border md:shadow-none md:translate-y-0 md:max-h-[calc(72vh+56px)] ${
           isMobileExpanded ? 'translate-y-0' : 'translate-y-[calc(100%-124px)]'
         }`}
       >
@@ -304,7 +312,7 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                     <span className="text-slate-500 font-medium">...</span>
                   ) : isLowVegetation ? (
                     <span className="text-amber-700 font-semibold truncate block">
-                      NDVI &lt; 0.45
+                      NDVI &lt; 0.12
                     </span>
                   ) : riskSummary ? (
                     <span className="inline-flex items-baseline gap-1.5 truncate">
@@ -435,18 +443,28 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
 
                   <div
                     className={`flex items-start gap-2 rounded px-3 py-2 border ${
-                      isVegetated
-                        ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
-                        : 'bg-amber-50 border-amber-200 text-amber-950'
+                      isAridMode
+                        ? 'bg-amber-50/70 border-amber-200 text-amber-950'
+                        : isVegetated
+                          ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
+                          : 'bg-amber-50 border-amber-200 text-amber-950'
                     }`}
                   >
                     {isVegetated ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                      <CheckCircle2
+                        className={`w-4 h-4 shrink-0 mt-0.5 ${
+                          isAridMode ? 'text-amber-700' : 'text-emerald-700'
+                        }`}
+                      />
                     ) : (
                       <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                     )}
                     <span className="font-medium">
-                      {isVegetated ? t.eligibleVegetated : t.lowVegBlockedMsg}
+                      {isAridMode
+                        ? t.eligibleAridSaxaul
+                        : isVegetated
+                          ? t.eligibleVegetated
+                          : t.lowVegBlockedMsg}
                     </span>
                   </div>
 
@@ -494,6 +512,42 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                           {da.droughtStressHa !== undefined && (
                             <span className="text-amber-800 font-semibold">
                               {t.droughtStressLabel}: {da.droughtStressHa.toFixed(1)} ha
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {ndviResult.seasonalBaseline && (() => {
+                    const sb = ndviResult.seasonalBaseline;
+                    const anom = sb.ndviAnomalyVsNorm;
+                    return (
+                      <div className="rounded border border-slate-200 bg-slate-50/80 px-3 py-2 space-y-1 text-[11px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-800">
+                            {t.seasonalNormLabel}
+                          </span>
+                          <span className="font-mono tabular-nums text-[10px] text-slate-500">
+                            {sb.yearsUsed.length > 0 ? `${sb.yearsUsed[0]}–${sb.yearsUsed[sb.yearsUsed.length - 1]}` : '2021–2025'}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 font-mono tabular-nums text-[10px] text-slate-700">
+                          <span>
+                            {t.median}: <strong>{sb.ndvi.median.toFixed(2)}</strong> ({sb.ndvi.p25.toFixed(2)}–{sb.ndvi.p75.toFixed(2)})
+                          </span>
+                          {anom !== undefined && (
+                            <span
+                              className={`font-semibold ${
+                                anom <= -0.05
+                                  ? 'text-red-700'
+                                  : anom >= 0.05
+                                    ? 'text-emerald-700'
+                                    : 'text-slate-700'
+                              }`}
+                            >
+                              {t.seasonalAnomalyLabel}: {anom >= 0 ? '+' : ''}
+                              {anom.toFixed(2)}
                             </span>
                           )}
                         </div>
@@ -576,13 +630,17 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                   {ndviOk && (
                     <>
                       <NdviClassBarChart classes={ndviResult.classes} lang={lang} />
-                      <NdviTimeSeriesChart points={ndviResult.timeSeries} lang={lang} />
-                      <div className="grid grid-cols-2 gap-1.5 pt-1">
+                      <NdviTimeSeriesChart
+                        points={ndviResult.timeSeries}
+                        seasonalBaseline={ndviResult.seasonalBaseline}
+                        lang={lang}
+                      />
+                      <div className="flex flex-wrap gap-1.5 pt-1">
                         <button
                           type="button"
                           onClick={() => onDownloadGeoTiff('ndvi')}
                           disabled={downloadingFormat !== null}
-                          className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded border border-slate-200 bg-white hover:bg-slate-50 text-sky-700 font-semibold text-[11px] disabled:opacity-50"
+                          className="flex-1 min-w-[96px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded border border-slate-200 bg-white hover:bg-slate-50 text-sky-700 font-semibold text-[11px] disabled:opacity-50"
                         >
                           <Download className="w-3.5 h-3.5" />
                           {t.ndviShortTiff}
@@ -591,11 +649,22 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                           type="button"
                           onClick={() => onDownloadGeoTiff('s2')}
                           disabled={downloadingFormat !== null}
-                          className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded border border-slate-200 bg-white hover:bg-slate-50 text-sky-700 font-semibold text-[11px] disabled:opacity-50"
+                          className="flex-1 min-w-[96px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded border border-slate-200 bg-white hover:bg-slate-50 text-sky-700 font-semibold text-[11px] disabled:opacity-50"
                         >
                           <Download className="w-3.5 h-3.5" />
                           {t.s2ShortTiff}
                         </button>
+                        {Boolean(ndviResult.change || ndviResult.raster.diff) && (
+                          <button
+                            type="button"
+                            onClick={() => onDownloadGeoTiff('diff')}
+                            disabled={downloadingFormat !== null}
+                            className="flex-1 min-w-[96px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded border border-slate-200 bg-white hover:bg-slate-50 text-sky-700 font-semibold text-[11px] disabled:opacity-50"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            {t.diffShortTiff}
+                          </button>
+                        )}
                       </div>
                     </>
                   )}
@@ -680,6 +749,16 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                     </div>
                   )}
 
+                  {riskSummary.vegetationMode === 'arid_saxaul' && (
+                    <div
+                      role="note"
+                      className="p-2.5 rounded bg-amber-50/80 border border-amber-200 text-[11px] text-amber-950 space-y-0.5 leading-relaxed"
+                    >
+                      <div className="font-semibold">{t.aridModeTitle}</div>
+                      <p className="text-amber-900/90">{t.aridModeBody}</p>
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-2 gap-2.5">
                     <div className="p-3 rounded bg-slate-50 border border-slate-200">
                       <div className="text-[11px] text-slate-500">{t.overallRiskLevel}</div>
@@ -728,12 +807,75 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                     </div>
                   )}
 
+                  {((riskSummary.priorLossPixels ?? 0) > 0 || riskSummary.modelVersion) && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500 font-mono tabular-nums px-0.5">
+                      {(riskSummary.priorLossPixels ?? 0) > 0 && (
+                        <span>
+                          {t.priorLossMaskedLabel}: {riskSummary.priorLossPixels?.toLocaleString()} px
+                        </span>
+                      )}
+                      {riskSummary.modelVersion && (
+                        <span className="text-slate-400">{riskSummary.modelVersion}</span>
+                      )}
+                    </div>
+                  )}
+
                   <p className="p-3 rounded bg-slate-50 border border-slate-200 text-slate-800 font-medium leading-relaxed">
                     {renderTakeaway(riskSummary)}
                   </p>
 
                   {riskSummary.multiRegion && (
                     <div className="text-[11px] text-amber-800">{t.multiRegionWarning}</div>
+                  )}
+
+                  {activeShape && (
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => window.print()}
+                        className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-800 font-semibold text-[11px] hover:bg-slate-50"
+                      >
+                        <Printer className="w-3.5 h-3.5 text-slate-600" />
+                        {t.printReportBtn}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const regionLabel =
+                            riskSummary.regionLabels.join(', ') ||
+                            ndviResult?.meta.regionLabel ||
+                            t.selectedArea;
+                          const md = buildFieldBriefMarkdown({
+                            lang,
+                            activeShape,
+                            regionLabel,
+                            ndviResult,
+                            riskSummary: {
+                              overallTier: riskSummary.overallTier,
+                              meanRisk: riskSummary.meanRisk ?? 0,
+                              maxRisk: riskSummary.maxRisk ?? 0,
+                              highSharePct: riskSummary.topRiskPct,
+                              highElevatedPct: riskSummary.highElevPct,
+                              scoredPixels: riskSummary.scoredPixels ?? 0,
+                              vegetationMode: riskSummary.vegetationMode,
+                              priorLossPixels: riskSummary.priorLossPixels,
+                              modelVersion: riskSummary.modelVersion,
+                              hasFullCovariates: !riskSummary.isRelativeFallback,
+                            },
+                            hotspots,
+                          });
+                          triggerDownload(
+                            `greenmount_field_brief_${activeShape.id}.md`,
+                            md,
+                            'text/markdown;charset=utf-8'
+                          );
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-800 font-semibold text-[11px] hover:bg-slate-50"
+                      >
+                        <Download className="w-3.5 h-3.5 text-slate-600" />
+                        {t.downloadBriefBtn}
+                      </button>
+                    </div>
                   )}
 
                   {riskSummary.hasRegionOverlap && (
@@ -918,6 +1060,106 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
         ) : null}
       </div>
     </aside>
+
+    {activeShape && riskSummary && (
+      <div className="print-only-brief space-y-4 text-xs text-slate-900">
+        <div className="border-b-2 border-slate-900 pb-3 flex items-start justify-between gap-4">
+          <div>
+            <h1 className="text-lg font-bold">{t.fieldBriefTitle}</h1>
+            <p className="text-[11px] text-slate-600 mt-0.5">
+              {riskSummary.regionLabels.join(', ') || ndviResult?.meta.regionLabel || t.selectedArea} ·{' '}
+              {activeShape.areaHa.toFixed(1)} ha ({(activeShape.areaHa / 100).toFixed(2)} km²)
+            </p>
+          </div>
+          <div className="text-right font-mono text-[11px] text-slate-600">
+            <div>{new Date().toISOString().slice(0, 10)}</div>
+            <div>{riskSummary.overallTier} {t.riskWordSuffix}</div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-4 gap-3 font-mono tabular-nums print-avoid-break">
+          <div className="p-2.5 border border-slate-300 rounded">
+            <div className="font-sans text-[10px] text-slate-500">{t.meanNdvi}</div>
+            <div className="text-sm font-bold">{meanNdvi !== null ? meanNdvi.toFixed(3) : '—'}</div>
+          </div>
+          <div className="p-2.5 border border-slate-300 rounded">
+            <div className="font-sans text-[10px] text-slate-500">{t.meanNdmiLabel}</div>
+            <div className="text-sm font-bold">
+              {ndviResult?.status === 'ok' && ndviResult.ndmiStats ? ndviResult.ndmiStats.mean.toFixed(3) : '—'}
+            </div>
+          </div>
+          <div className="p-2.5 border border-slate-300 rounded">
+            <div className="font-sans text-[10px] text-slate-500">{t.meanMlScoreLabel}</div>
+            <div className="text-sm font-bold">
+              {riskSummary.meanRisk !== undefined ? riskSummary.meanRisk.toFixed(3) : '—'}
+            </div>
+          </div>
+          <div className="p-2.5 border border-slate-300 rounded">
+            <div className="font-sans text-[10px] text-slate-500">{t.highElevatedArea}</div>
+            <div className="text-sm font-bold">{riskSummary.highElevPct.toFixed(0)}%</div>
+          </div>
+        </div>
+
+        {ndviResult?.status === 'ok' && ndviResult.seasonalBaseline && (
+          <div className="p-2.5 border border-slate-300 rounded text-[11px] flex justify-between print-avoid-break">
+            <span>
+              <strong>{t.seasonalNormLabel}:</strong> {ndviResult.seasonalBaseline.ndvi.median.toFixed(3)} (
+              {ndviResult.seasonalBaseline.ndvi.p25.toFixed(3)}–{ndviResult.seasonalBaseline.ndvi.p75.toFixed(3)})
+            </span>
+            {ndviResult.seasonalBaseline.ndviAnomalyVsNorm !== undefined && (
+              <span className="font-mono">
+                {t.seasonalAnomalyLabel}: {ndviResult.seasonalBaseline.ndviAnomalyVsNorm >= 0 ? '+' : ''}
+                {ndviResult.seasonalBaseline.ndviAnomalyVsNorm.toFixed(3)}
+              </span>
+            )}
+          </div>
+        )}
+
+        <div className="p-2.5 border border-slate-300 rounded text-[11px] print-avoid-break">
+          <strong>{t.protectedAreaStatusLabel}:</strong>{' '}
+          {hotspots.some((h) => h.protectedFlag === 1) ? t.protectedInsideLabel : t.protectedOutsideLabel}
+          {riskSummary.vegetationMode === 'arid_saxaul' ? ` · ${t.aridModeBadge}` : ''}
+        </div>
+
+        {hotspots.length > 0 && (
+          <div className="space-y-1.5 print-avoid-break">
+            <h2 className="text-xs font-bold uppercase">{t.localizedHotspotsTitle}</h2>
+            <table className="w-full text-[11px] border-collapse border border-slate-300">
+              <thead>
+                <tr className="bg-slate-100 text-left">
+                  <th className="p-1.5 border border-slate-300">#</th>
+                  <th className="p-1.5 border border-slate-300">{t.centroid}</th>
+                  <th className="p-1.5 border border-slate-300 text-right">{t.areaLabel}</th>
+                  <th className="p-1.5 border border-slate-300 text-right">{t.metricMaxRisk}</th>
+                  <th className="p-1.5 border border-slate-300">{t.droughtSignalTitle}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {hotspots.map((hs) => (
+                  <tr key={hs.id}>
+                    <td className="p-1.5 border border-slate-300 font-mono">#{hs.rank}</td>
+                    <td className="p-1.5 border border-slate-300 font-mono">
+                      {hs.centerLat.toFixed(4)}°N, {hs.centerLon.toFixed(4)}°E
+                    </td>
+                    <td className="p-1.5 border border-slate-300 text-right font-mono">
+                      {hs.estimatedAreaHa.toFixed(2)} ha
+                    </td>
+                    <td className="p-1.5 border border-slate-300 text-right font-mono">
+                      {hs.peakRisk.toFixed(3)}
+                    </td>
+                    <td className="p-1.5 border border-slate-300">{hs.causeHint}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        <p className="text-[10px] text-slate-600 border-t border-slate-300 pt-2">
+          {t.nonProbabilityCaveat}
+        </p>
+      </div>
+    )}
     </>
   );
 };

@@ -54,7 +54,7 @@ export const PipelineDrawer: React.FC<PipelineDrawerProps> = ({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close Methodology and Guide"
+            aria-label={t.closeInspection}
             className="p-1.5 rounded border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-50 shrink-0"
           >
             <X className="w-4 h-4" />

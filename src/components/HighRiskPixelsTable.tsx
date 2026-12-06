@@ -3,7 +3,7 @@ import { ArrowDown, ArrowUp, Download, Loader2 } from 'lucide-react';
 import { translations, type Language } from '../lib/i18n';
 import { triggerDownload } from '../lib/predictions';
 import {
-  REGION_META,
+  getRegionLabel,
   serializeHighRiskPixelsToCsv,
 } from '../lib/risk2030Data';
 import type { DrawnShape } from '../types/deforestation';
@@ -88,7 +88,7 @@ export const HighRiskPixelsTable: React.FC<HighRiskPixelsTableProps> = ({
           <span className="font-mono text-slate-500 tabular-nums">
             {pixels.length > 0
               ? `${t.showingRowsPrefix} ${rows.length} ${t.ofLabel} ${filteredAll.length.toLocaleString()} High-tier ${t.pixelsLabel} (${t.maxLabel} ${MAX_DISPLAY_ROWS})`
-              : '73,140 High-tier pixels available across 6 regions (loaded on selection or click)'}
+              : t.hotspotsTableSubEmpty}
           </span>
         </div>
 
@@ -101,7 +101,7 @@ export const HighRiskPixelsTable: React.FC<HighRiskPixelsTableProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
             >
               {isLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              Load High-Tier Pixels
+              {t.loadHotspotsBtn}
             </button>
           ) : filteredAll.length > 0 ? (
             <button
@@ -165,27 +165,24 @@ export const HighRiskPixelsTable: React.FC<HighRiskPixelsTableProps> = ({
               </tr>
             ) : rows.length === 0 ? (
               <tr>
-                <td colSpan={6} className="py-6 text-center font-sans text-slate-500">
-                  {isShapeScoped
-                    ? 'No High-tier (top 10%) pixels fall inside this drawn box/polygon.'
-                    : 'Draw a box or polygon on the map, select a region, or click Load High-Tier Pixels to inspect individual top-10% pixels.'}
-                </td>
-              </tr>
-            ) : (
-              rows.map((px) => {
-                const isSelected = px.id === selectedPixelId;
-                const meta = REGION_META[px.region];
-                return (
-                  <tr
-                    key={px.id}
-                    onClick={() => onSelectPixel(px)}
-                    className={`cursor-pointer transition-colors ${
-                      isSelected ? 'bg-sky-50' : 'hover:bg-slate-50'
-                    }`}
-                  >
-                    <td className="py-1.5 px-3 font-sans font-medium text-slate-900">
-                      {lang === 'uz' ? meta.labelUz : meta.label}
-                    </td>
+                  <td colSpan={6} className="py-6 text-center font-sans text-slate-500">
+                    {isShapeScoped ? t.noHotspotsInShapeMsg : t.noHotspotsDefaultMsg}
+                  </td>
+                </tr>
+              ) : (
+                rows.map((px) => {
+                  const isSelected = px.id === selectedPixelId;
+                  return (
+                    <tr
+                      key={px.id}
+                      onClick={() => onSelectPixel(px)}
+                      className={`cursor-pointer transition-colors ${
+                        isSelected ? 'bg-sky-50' : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      <td className="py-1.5 px-3 font-sans font-medium text-slate-900">
+                        {getRegionLabel(px.region, lang)}
+                      </td>
                     <td className="py-1.5 px-3 text-right text-slate-800">{px.lon.toFixed(5)}</td>
                     <td className="py-1.5 px-3 text-right text-slate-800">{px.lat.toFixed(5)}</td>
                     <td className="py-1.5 px-3 text-right font-semibold text-slate-900">

@@ -26,7 +26,6 @@ import {
 } from './components/InteractiveMap';
 import { PipelineDrawer } from './components/PipelineDrawer';
 import {
-  NDVI_ELIGIBILITY_THRESHOLD,
   UnifiedAnalysisPanel,
   type UnifiedRiskSummary,
 } from './components/UnifiedAnalysisPanel';
@@ -48,16 +47,22 @@ import {
 import {
   analyzeShapeWith2030Dataset,
   computeRegionTierBreakdowns,
+  getRegionLabel,
   loadHighRiskPixels,
   loadRegionSummary,
   loadRiskGrid1Km,
-  REGION_META,
   serializeGrid1KmToCsv,
   serializeGrid1KmToGeoJson,
   serializeHighRiskPixelsToCsv,
 } from './lib/risk2030Data';
-import { fetchCogCovariatesDetailed, type CogFallbackReason } from './lib/cogCovariates';
 import {
+  fetchCogCovariatesDetailed,
+  type CogCovariateGrid,
+  type CogFallbackReason,
+} from './lib/cogCovariates';
+import {
+  determineVegetationMode,
+  loadOptionalV2ModelParams,
   scoreNdviRasterClientSide,
   type ClientMlRiskResult,
 } from './lib/mlModel2030';
@@ -160,9 +165,10 @@ export default function App() {
     };
   }, []);
 
-  // Load region_summary.csv & risk_grid_1km.csv on startup
+  // Load region_summary.csv, risk_grid_1km.csv & optional v2 model params on startup
   useEffect(() => {
     let cancelled = false;
+    void loadOptionalV2ModelParams();
     setIsLoadingGrid(true);
     Promise.all([loadRegionSummary(), loadRiskGrid1Km()])
       .then(([summaries, grid]) => {
@@ -369,7 +375,8 @@ export default function App() {
   }, [activeShape, shapeAnalysis, filteredGridCells]);
 
   const isShapeNdviEligible = Boolean(
-    ndviResult?.status === 'ok' && ndviResult.stats.mean >= NDVI_ELIGIBILITY_THRESHOLD
+    ndviResult?.status === 'ok' &&
+      determineVegetationMode(ndviResult.stats.mean) !== 'bare'
   );
 
   const hasRegionOverlap = Boolean(
@@ -379,12 +386,14 @@ export default function App() {
   const gatedShapeAnalysis = isShapeNdviEligible ? shapeAnalysis : null;
 
   const [clientMlResult, setClientMlResult] = useState<ClientMlRiskResult | null>(null);
+  const [clientCovariatesGrid, setClientCovariatesGrid] = useState<CogCovariateGrid | null>(null);
   const [cogFallbackReason, setCogFallbackReason] = useState<CogFallbackReason | null>(null);
   const [isScoringCovariates, setIsScoringCovariates] = useState<boolean>(false);
 
   useEffect(() => {
-    if (!activeShape || !isShapeNdviEligible || hasRegionOverlap || !ndviResult || ndviResult.status !== 'ok') {
+    if (!activeShape || !isShapeNdviEligible || !ndviResult || ndviResult.status !== 'ok') {
       setClientMlResult(null);
+      setClientCovariatesGrid(null);
       setCogFallbackReason(null);
       setIsScoringCovariates(false);
       return;
@@ -405,13 +414,15 @@ export default function App() {
         if (cancelled) return;
         if (res.status === 'ok') {
           setCogFallbackReason(null);
+          setClientCovariatesGrid(res.grid);
           setClientMlResult(scoreNdviRasterClientSide(ndviResult, activeShape, res.grid));
         } else if (res.status === 'outside_coverage') {
           setCogFallbackReason('outside_coverage');
+          setClientCovariatesGrid(null);
           setClientMlResult(scoreNdviRasterClientSide(ndviResult, activeShape, null));
         } else {
-          console.warn('[GreenMount] R2 COG covariate load failed, falling back to NDVI-only:', res.message);
           setCogFallbackReason('error');
+          setClientCovariatesGrid(null);
           setClientMlResult(scoreNdviRasterClientSide(ndviResult, activeShape, null));
         }
       })
@@ -423,8 +434,8 @@ export default function App() {
             err instanceof DOMException &&
             err.name === 'AbortError');
         if (isAbort) return;
-        console.warn('[GreenMount] R2 COG covariate load failed, falling back to NDVI-only:', err);
         setCogFallbackReason('error');
+        setClientCovariatesGrid(null);
         setClientMlResult(scoreNdviRasterClientSide(ndviResult, activeShape, null));
       })
       .finally(() => {
@@ -435,7 +446,7 @@ export default function App() {
       cancelled = true;
       controller.abort();
     };
-  }, [activeShape, isShapeNdviEligible, hasRegionOverlap, ndviResult]);
+  }, [activeShape, isShapeNdviEligible, ndviResult]);
 
   const unifiedRiskSummary = useMemo<UnifiedRiskSummary | null>(() => {
     const pickOverallTier = (
@@ -455,37 +466,21 @@ export default function App() {
       return 'Low';
     };
 
-    if (activeShape && shapeAnalysis && hasRegionOverlap) {
-      const cellCount = shapeAnalysis.cellCount;
-      const highElevPct =
-        cellCount > 0
-          ? ((shapeAnalysis.tierCounts.High + shapeAnalysis.tierCounts.Elevated) / cellCount) * 100
-          : 0;
-      const topRiskPct = shapeAnalysis.highSharePct;
-      const overallTier = pickOverallTier(shapeAnalysis.tierCounts, cellCount, topRiskPct);
-      return {
-        overallTier,
-        highElevPct,
-        topRiskPct,
-        regionLabels: shapeAnalysis.regions.map((r) =>
-          lang === 'uz' ? REGION_META[r].labelUz : REGION_META[r].label
-        ),
-        multiRegion: shapeAnalysis.regions.length > 1,
-        hasRegionOverlap: true,
-        source: 'atlas',
-        meanRisk: shapeAnalysis.meanRisk,
-        scoredPixels: shapeAnalysis.totalPixels,
-      };
-    }
-
-    if (activeShape && !hasRegionOverlap && clientMlResult) {
+    // Unified 30 m pixel-level experience for ALL drawn polygons (inside or outside 6 atlas regions)
+    if (activeShape && clientMlResult) {
+      const overlapRegions =
+        shapeAnalysis && shapeAnalysis.regions.length > 0
+          ? shapeAnalysis.regions.map((r) => getRegionLabel(r, lang))
+          : ndviResult?.meta.regionLabel
+            ? [ndviResult.meta.regionLabel]
+            : [];
       return {
         overallTier: clientMlResult.overallTier,
         highElevPct: clientMlResult.highElevPct,
         topRiskPct: clientMlResult.highSharePct,
-        regionLabels: ndviResult?.meta.regionLabel ? [ndviResult.meta.regionLabel] : [],
-        multiRegion: false,
-        hasRegionOverlap: false,
+        regionLabels: overlapRegions,
+        multiRegion: Boolean(shapeAnalysis && shapeAnalysis.regions.length > 1),
+        hasRegionOverlap: Boolean(hasRegionOverlap),
         source: 'client-ml',
         isRelativeFallback: clientMlResult.isRelativeFallback,
         fallbackReason: clientMlResult.isRelativeFallback ? cogFallbackReason : null,
@@ -493,6 +488,9 @@ export default function App() {
         maxRisk: clientMlResult.maxRisk,
         scoredPixels: clientMlResult.scoredPixels,
         tierCounts: clientMlResult.tierCounts,
+        vegetationMode: clientMlResult.vegetationMode,
+        priorLossPixels: clientMlResult.priorLossPixels,
+        modelVersion: clientMlResult.modelVersion,
       };
     }
 
@@ -509,12 +507,11 @@ export default function App() {
       const highElevPct = ((tierCounts.High + tierCounts.Elevated) / cellCount) * 100;
       const topRiskPct = totalPx > 0 ? (weightedHighShare / totalPx) * 100 : 0;
       const overallTier = pickOverallTier(tierCounts, cellCount, topRiskPct);
-      const regMeta = REGION_META[selectedRegion];
       return {
         overallTier,
         highElevPct,
         topRiskPct,
-        regionLabels: [lang === 'uz' ? regMeta.labelUz : regMeta.label],
+        regionLabels: [getRegionLabel(selectedRegion, lang)],
         multiRegion: false,
         hasRegionOverlap: true,
         source: 'atlas',
@@ -536,14 +533,27 @@ export default function App() {
 
   const localizedHotspots = useMemo<LocalizedHotspot[]>(() => {
     if (!activeShape || !isShapeNdviEligible) return [];
+    if (clientMlResult) {
+      return extractHotspotsFromClientMl(
+        clientMlResult,
+        ndviResult ?? null,
+        10,
+        clientCovariatesGrid
+      );
+    }
     if (hasRegionOverlap && gatedShapeAnalysis) {
       return extractHotspotsFromAtlas(gatedShapeAnalysis, ndviResult ?? null);
     }
-    if (!hasRegionOverlap && clientMlResult) {
-      return extractHotspotsFromClientMl(clientMlResult, ndviResult ?? null);
-    }
     return [];
-  }, [activeShape, isShapeNdviEligible, hasRegionOverlap, gatedShapeAnalysis, clientMlResult, ndviResult]);
+  }, [
+    activeShape,
+    isShapeNdviEligible,
+    clientMlResult,
+    clientCovariatesGrid,
+    hasRegionOverlap,
+    gatedShapeAnalysis,
+    ndviResult,
+  ]);
 
   const fieldRoute = useMemo(
     () => (localizedHotspots.length > 0 ? buildFieldRoute(localizedHotspots) : null),
@@ -624,7 +634,7 @@ export default function App() {
     if (!activeShape || isNdviAnalyzing) return;
     if (!ndviResult && !ndviErrorMsg) return;
 
-    const gateKey = `${activeShape.id}|${ndviParams.startDate}|${ndviParams.endDate}|${ndviParams.maxCloud}|${ndviResult?.status ?? 'err'}|${ndviResult?.status === 'ok' ? ndviResult.stats.mean.toFixed(3) : 'na'}|${hasRegionOverlap ? 'atlas' : 'client'}`;
+    const gateKey = `${activeShape.id}|${ndviParams.startDate}|${ndviParams.endDate}|${ndviParams.maxCloud}|${ndviResult?.status ?? 'err'}|${ndviResult?.status === 'ok' ? ndviResult.stats.mean.toFixed(3) : 'na'}`;
     if (lastGatedKeyRef.current === gateKey) return;
     lastGatedKeyRef.current = gateKey;
 
@@ -644,7 +654,6 @@ export default function App() {
     ndviParams.endDate,
     ndviParams.maxCloud,
     isShapeNdviEligible,
-    hasRegionOverlap,
   ]);
 
 
@@ -1056,16 +1065,12 @@ export default function App() {
   const t = translations[lang];
 
   const selectedRegionLabel =
-    selectedRegion !== 'all'
-      ? lang === 'uz'
-        ? REGION_META[selectedRegion].labelUz
-        : REGION_META[selectedRegion].label
-      : null;
+    selectedRegion !== 'all' ? getRegionLabel(selectedRegion, lang) : null;
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
       {/* 3-Zone Header (56px compact native mobile bar <768px; 3-zone bar on md+) */}
-      <header className="sticky top-0 z-30 h-14 md:h-auto bg-white border-b border-slate-200 px-3 sm:px-6 md:py-2.5 flex items-center justify-between gap-2 md:gap-8">
+      <header className="no-print sticky top-0 z-30 h-14 md:h-auto bg-white border-b border-slate-200 px-3 sm:px-6 md:py-2.5 flex items-center justify-between gap-2 md:gap-8">
         {/* Zone 1: Brand Wordmark */}
         <a
           href="#top"
@@ -1115,14 +1120,28 @@ export default function App() {
 
         {/* Zone 3 (Desktop): Actions */}
         <div className="hidden md:flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setLang(lang === 'en' ? 'uz' : 'en')}
-            className="px-2.5 py-1.5 text-xs font-semibold rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
-            title="Switch Language / Tilni O'zgartirish"
+          <div
+            role="group"
+            aria-label="Language"
+            className="inline-flex items-center rounded border border-slate-300 bg-white overflow-hidden text-xs font-semibold shrink-0"
           >
-            {lang === 'en' ? "O'zbekcha" : 'English'}
-          </button>
+            {(['en', 'ru', 'uz'] as Language[]).map((code, idx) => (
+              <button
+                key={code}
+                type="button"
+                onClick={() => setLang(code)}
+                className={`px-2 py-1.5 transition-colors uppercase ${
+                  idx > 0 ? 'border-l border-slate-200' : ''
+                } ${
+                  lang === code
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                }`}
+              >
+                {code}
+              </button>
+            ))}
+          </div>
 
           {page === 'workbench' && (
             <div ref={exportMenuRef} className="relative">
@@ -1205,16 +1224,28 @@ export default function App() {
           </button>
         </div>
 
-        {/* Mobile Compact Actions (< 768px): UZ/EN toggle + Overflow Menu */}
+        {/* Mobile Compact Actions (< 768px): EN/RU/UZ toggle + Overflow Menu */}
         <div className="flex md:hidden items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => setLang(lang === 'en' ? 'uz' : 'en')}
-            className="min-w-[44px] h-9 px-2.5 text-xs font-bold rounded-lg border border-slate-300 bg-white text-slate-800 active:bg-slate-100 whitespace-nowrap"
-            title="Switch Language / Tilni O'zgartirish"
+          <div
+            role="group"
+            aria-label="Language"
+            className="inline-flex items-center rounded-lg border border-slate-300 bg-white overflow-hidden text-[11px] font-bold h-9 shrink-0"
           >
-            {lang === 'en' ? 'UZ' : 'EN'}
-          </button>
+            {(['en', 'ru', 'uz'] as Language[]).map((code, idx) => (
+              <button
+                key={code}
+                type="button"
+                onClick={() => setLang(code)}
+                className={`px-2 h-full transition-colors uppercase ${
+                  idx > 0 ? 'border-l border-slate-200' : ''
+                } ${
+                  lang === code ? 'bg-slate-900 text-white' : 'text-slate-700 active:bg-slate-100'
+                }`}
+              >
+                {code}
+              </button>
+            ))}
+          </div>
 
           <div ref={mobileMenuRef} className="relative">
             <button
@@ -1380,7 +1411,9 @@ export default function App() {
           activeShape={activeShape}
           shapeAnalysis={gatedShapeAnalysis}
           clientMlResult={clientMlResult}
+          cogFallbackReason={cogFallbackReason}
           isScoringCovariates={isScoringCovariates}
+          hotspots={localizedHotspots}
           ndviResult={ndviResult}
           isNdviAnalyzing={isNdviAnalyzing}
           downloadingFormat={downloadingFormat}
@@ -1394,7 +1427,7 @@ export default function App() {
         <>
           {/* Clean Status Strip (desktop only so mobile map stays full-height) */}
           {!activeShape && selectedRegion === 'all' && (
-            <div className="hidden md:flex bg-white border-b border-slate-200 px-4 sm:px-6 py-1.5 text-xs text-slate-600 items-center justify-between gap-2">
+            <div className="no-print hidden md:flex bg-white border-b border-slate-200 px-4 sm:px-6 py-1.5 text-xs text-slate-600 items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 {(isNdviAnalyzing || isLoadingGrid || isLoadingHotspots) && (
                   <Loader2 className="w-3.5 h-3.5 text-emerald-700 animate-spin" />
@@ -1414,7 +1447,7 @@ export default function App() {
           {datasetError && (
             <div
               role="alert"
-              className="mx-4 sm:mx-6 mt-3 px-3 py-2 bg-red-50 border border-red-200 rounded text-xs text-red-900"
+              className="no-print mx-4 sm:mx-6 mt-3 px-3 py-2 bg-red-50 border border-red-200 rounded text-xs text-red-900"
             >
               {datasetError}
             </div>
@@ -1422,7 +1455,7 @@ export default function App() {
 
           <main className="flex-1 w-full md:max-w-[1600px] md:mx-auto p-0 md:p-4">
             <div className="flex flex-col md:flex-row md:gap-4 items-stretch">
-              <div key="persistent-map-stage" className="flex-1 min-w-0">
+              <div key="persistent-map-stage" className="no-print flex-1 min-w-0">
                 <InteractiveMap
                   lang={lang}
                   gridCells1Km={uzGridCells1Km}

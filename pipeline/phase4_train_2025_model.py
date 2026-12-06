@@ -36,8 +36,9 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from sklearn.isotonic import IsotonicRegression
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import average_precision_score, roc_auc_score
+from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
 from sklearn.preprocessing import SplineTransformer, StandardScaler
 
 NUM_COLS = [
@@ -204,11 +205,15 @@ class SplineLogitModel:
         x_full, _, _ = self._transform_raw_blocks(df, fit=False)
         return self.clf.predict_proba(x_full)[:, 1]
 
-    def export_params(self, cv_summary: dict[str, Any]) -> dict[str, Any]:
+    def export_params(
+        self,
+        cv_summary: dict[str, Any],
+        calibration: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         knots_list = [st.bsplines_[0].t.tolist() for st in self.splines]
         coef_list = self.clf.coef_[0].tolist()
         intercept = float(self.clf.intercept_[0])
-        return {
+        payload: dict[str, Any] = {
             "version": "phase4_2025_v2",
             "num": NUM_COLS,
             "median": [float(m) for m in self.medians],
@@ -227,6 +232,9 @@ class SplineLogitModel:
             "includes_dist_missing_indicator": True,
             "loro_cv_metrics": cv_summary,
         }
+        if calibration:
+            payload["calibration"] = calibration
+        return payload
 
 
 def compute_top10_lift(y_true: np.ndarray, y_score: np.ndarray) -> float:
@@ -239,9 +247,57 @@ def compute_top10_lift(y_true: np.ndarray, y_score: np.ndarray) -> float:
     return top_rate / base_rate
 
 
-def evaluate_loro_cv(df: pd.DataFrame, c_reg: float) -> dict[str, Any]:
+def fit_oof_calibration(
+    y_true: np.ndarray, raw_probs: np.ndarray
+) -> tuple[dict[str, Any], np.ndarray]:
+    if len(y_true) < 20 or len(np.unique(y_true)) < 2:
+        brier_raw = float(brier_score_loss(y_true, raw_probs)) if len(y_true) > 0 else 0.0
+        return {
+            "preferred": "none",
+            "brier_score_uncalibrated": round(brier_raw, 5),
+        }, raw_probs
+
+    brier_raw = float(brier_score_loss(y_true, raw_probs))
+
+    # 1. Platt sigmoid calibration (fits logistic curve on raw probabilities)
+    platt = LogisticRegression(C=10.0, max_iter=1000)
+    platt.fit(raw_probs.reshape(-1, 1), y_true)
+    platt_a = float(platt.coef_[0][0])
+    platt_b = float(platt.intercept_[0])
+    sigmoid_probs = platt.predict_proba(raw_probs.reshape(-1, 1))[:, 1]
+    brier_sigmoid = float(brier_score_loss(y_true, sigmoid_probs))
+
+    # 2. Isotonic calibration (monotone piecewise linear breakpoints)
+    iso = IsotonicRegression(out_of_bounds="clip")
+    iso_probs = iso.fit_transform(raw_probs, y_true)
+    brier_isotonic = float(brier_score_loss(y_true, iso_probs))
+
+    best_probs = raw_probs
+    preferred = "none"
+    if brier_isotonic <= brier_sigmoid and brier_isotonic < brier_raw:
+        preferred = "isotonic"
+        best_probs = iso_probs
+    elif brier_sigmoid < brier_raw:
+        preferred = "sigmoid"
+        best_probs = sigmoid_probs
+
+    cal_block: dict[str, Any] = {
+        "preferred": preferred,
+        "brier_score_uncalibrated": round(brier_raw, 5),
+        "brier_score_sigmoid": round(brier_sigmoid, 5),
+        "brier_score_isotonic": round(brier_isotonic, 5),
+        "platt_a": round(platt_a, 6),
+        "platt_b": round(platt_b, 6),
+        "isotonic_x": [round(float(x), 6) for x in iso.X_thresholds_],
+        "isotonic_y": [round(float(y), 6) for y in iso.y_thresholds_],
+    }
+    return cal_block, best_probs
+
+
+def evaluate_loro_cv(df: pd.DataFrame, c_reg: float) -> tuple[dict[str, Any], dict[str, Any]]:
     regions = sorted(df["region"].astype(str).unique().tolist())
     per_region: dict[str, dict[str, float]] = {}
+    oof_rows: list[tuple[str, np.ndarray, np.ndarray]] = []
 
     if len(regions) < 2:
         raise ValueError("Need at least 2 distinct regions for Leave-One-Region-Out CV.")
@@ -256,11 +312,13 @@ def evaluate_loro_cv(df: pd.DataFrame, c_reg: float) -> dict[str, Any]:
         model = SplineLogitModel(c_reg=c_reg).fit(train_df)
         preds = model.predict_proba(test_df)
         y_true = test_df["label"].to_numpy(dtype=int)
+        oof_rows.append((hold_out, y_true, preds))
 
         pr_auc = float(average_precision_score(y_true, preds))
         roc_auc = float(roc_auc_score(y_true, preds))
         base_rate = float(np.mean(y_true))
         lift_10 = float(compute_top10_lift(y_true, preds))
+        brier_raw = float(brier_score_loss(y_true, preds))
 
         per_region[hold_out] = {
             "n_samples": int(len(test_df)),
@@ -268,23 +326,46 @@ def evaluate_loro_cv(df: pd.DataFrame, c_reg: float) -> dict[str, Any]:
             "pr_auc": round(pr_auc, 4),
             "roc_auc": round(roc_auc, 4),
             "top10_lift": round(lift_10, 2),
+            "brier_raw": round(brier_raw, 5),
         }
         print(
             f"[LORO {hold_out:>15s}] n={len(test_df):5d} | base={base_rate:.3f} | "
-            f"PR-AUC={pr_auc:.3f} | ROC-AUC={roc_auc:.3f} | Top-10% Lift={lift_10:.2f}x"
+            f"PR-AUC={pr_auc:.3f} | ROC-AUC={roc_auc:.3f} | "
+            f"Top-10% Lift={lift_10:.2f}x | Brier={brier_raw:.4f}"
         )
+
+    if oof_rows:
+        oof_y = np.concatenate([r[1] for r in oof_rows])
+        oof_p = np.concatenate([r[2] for r in oof_rows])
+        calibration, cal_probs = fit_oof_calibration(oof_y, oof_p)
+        offset = 0
+        for reg, reg_y, _ in oof_rows:
+            reg_cal = cal_probs[offset : offset + len(reg_y)]
+            offset += len(reg_y)
+            per_region[reg]["brier_calibrated"] = round(float(brier_score_loss(reg_y, reg_cal)), 5)
+    else:
+        calibration = {"preferred": "none"}
 
     valid_vals = list(per_region.values())
     macro_pr = float(np.mean([v["pr_auc"] for v in valid_vals])) if valid_vals else 0.0
     macro_roc = float(np.mean([v["roc_auc"] for v in valid_vals])) if valid_vals else 0.0
     macro_lift = float(np.mean([v["top10_lift"] for v in valid_vals])) if valid_vals else 0.0
+    macro_brier_raw = float(np.mean([v["brier_raw"] for v in valid_vals])) if valid_vals else 0.0
+    macro_brier_cal = (
+        float(np.mean([v.get("brier_calibrated", v["brier_raw"]) for v in valid_vals]))
+        if valid_vals
+        else 0.0
+    )
 
-    return {
+    cv_summary = {
         "macro_pr_auc": round(macro_pr, 4),
         "macro_roc_auc": round(macro_roc, 4),
         "macro_top10_lift": round(macro_lift, 2),
+        "macro_brier_raw": round(macro_brier_raw, 5),
+        "macro_brier_calibrated": round(macro_brier_cal, 5),
         "per_region": per_region,
     }
+    return cv_summary, calibration
 
 
 def main() -> None:
@@ -314,25 +395,43 @@ def main() -> None:
         default=Path("pipeline/model_params_2025_v2.json"),
         help="Output JSON path for calibrated model parameters",
     )
+    parser.add_argument(
+        "--backtest-out",
+        type=Path,
+        default=Path("pipeline/backtest_2020_2025_report.json"),
+        help="Output JSON path for 2020->2025 LORO backtest & calibration metrics",
+    )
     args = parser.parse_args()
 
     raw_df = load_region_csvs(args.data_dir, args.pattern)
     df = prepare_dataframe(raw_df)
     print(f"[DATA] Loaded {len(df)} rows across regions: {sorted(df['region'].unique())}")
 
-    cv_summary = evaluate_loro_cv(df, c_reg=args.c_reg)
+    cv_summary, calibration = evaluate_loro_cv(df, c_reg=args.c_reg)
     print(
         f"\n[MACRO LORO-CV] PR-AUC={cv_summary['macro_pr_auc']:.3f} | "
         f"ROC-AUC={cv_summary['macro_roc_auc']:.3f} | "
-        f"Top-10% Lift={cv_summary['macro_top10_lift']:.2f}x"
+        f"Top-10% Lift={cv_summary['macro_top10_lift']:.2f}x | "
+        f"Brier={cv_summary['macro_brier_raw']:.4f} -> {cv_summary['macro_brier_calibrated']:.4f} ({calibration.get('preferred')})"
     )
 
     final_model = SplineLogitModel(c_reg=args.c_reg).fit(df)
-    payload = final_model.export_params(cv_summary)
+    payload = final_model.export_params(cv_summary, calibration=calibration)
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     print(f"[SAVED] Calibrated Phase 4 parameters -> {args.out}")
+
+    backtest_report = {
+        "model_version": payload["version"],
+        "n_rows": int(len(df)),
+        "regions": sorted(df["region"].astype(str).unique().tolist()),
+        "calibration": calibration,
+        "loro_cv": cv_summary,
+    }
+    args.backtest_out.parent.mkdir(parents=True, exist_ok=True)
+    args.backtest_out.write_text(json.dumps(backtest_report, indent=2), encoding="utf-8")
+    print(f"[SAVED] 2020->2025 LORO backtest report -> {args.backtest_out}")
 
 
 if __name__ == "__main__":

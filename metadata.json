@@ -2,5 +2,5 @@
   "name": "GreenMount — Uzbekistan Vegetation Loss Risk & NDVI Workbench",
   "description": "GreenMount: 2025→2030 vegetation loss risk rankings across six Uzbekistan forest regions, 1 km risk grids, high-tier pixel hotspots, and live Sentinel-2 NDVI analysis.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": []
 }

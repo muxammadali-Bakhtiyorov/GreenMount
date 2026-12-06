@@ -1,5 +1,6 @@
 import type { NdviAnalyzeResult } from '../types/ndvi';
 import type { RiskTier, ShapeRiskAnalysis } from '../types/risk2030';
+import type { CogCovariateGrid } from './cogCovariates';
 import type { ClientMlRiskResult, ClientScoredPixel } from './mlModel2030';
 
 export type HotspotCauseHint =
@@ -82,10 +83,12 @@ function inferCauseHint(params: {
 export function extractHotspotsFromClientMl(
   clientRisk: ClientMlRiskResult,
   ndviResult: NdviAnalyzeResult | null,
-  maxHotspots = 10
+  maxHotspots = 10,
+  covariates: CogCovariateGrid | null = null
 ): LocalizedHotspot[] {
   const { width, height, bbox, scores, tiers, samplePixels, scoredPixels } = clientRisk;
   if (width <= 0 || height <= 0 || scores.length === 0) return [];
+  const hasCov = Boolean(covariates && covariates.width === width && covariates.height === height);
 
   const [minLon, minLat, maxLon, maxLat] = bbox;
   const ndviArr = ndviResult?.status === 'ok' ? ndviResult.raster.ndvi : [];
@@ -168,27 +171,55 @@ export function extractHotspotsFromClientMl(
           cntNdmi++;
         }
 
-        const sp = sampleByCell.get(idx);
-        if (sp) {
-          if (sp.elevation !== undefined) {
-            sumElev += sp.elevation;
+        if (hasCov && covariates) {
+          const elevV = covariates.elevation[idx];
+          if (Number.isFinite(elevV)) {
+            sumElev += elevV;
             cntElev++;
           }
-          if (sp.slope !== undefined) {
-            sumSlope += sp.slope;
+          const slopeV = covariates.slope[idx];
+          if (Number.isFinite(slopeV)) {
+            sumSlope += slopeV;
             cntSlope++;
           }
-          if (sp.dist_settlement_m !== undefined) {
-            sumDs += sp.dist_settlement_m;
+          const dsV = covariates.dist_settlement_m[idx];
+          if (Number.isFinite(dsV)) {
+            sumDs += dsV;
             cntDs++;
           }
-          if (sp.dist_cropland_m !== undefined) {
-            sumDc += sp.dist_cropland_m;
+          const dcV = covariates.dist_cropland_m[idx];
+          if (Number.isFinite(dcV)) {
+            sumDc += dcV;
             cntDc++;
           }
-          if (sp.protected_flag !== undefined) {
+          const pV = covariates.protected_flag[idx];
+          if (Number.isFinite(pV)) {
             hasProt = true;
-            if (sp.protected_flag > protMax) protMax = sp.protected_flag;
+            if (pV > protMax) protMax = pV;
+          }
+        } else {
+          const sp = sampleByCell.get(idx);
+          if (sp) {
+            if (sp.elevation !== undefined) {
+              sumElev += sp.elevation;
+              cntElev++;
+            }
+            if (sp.slope !== undefined) {
+              sumSlope += sp.slope;
+              cntSlope++;
+            }
+            if (sp.dist_settlement_m !== undefined) {
+              sumDs += sp.dist_settlement_m;
+              cntDs++;
+            }
+            if (sp.dist_cropland_m !== undefined) {
+              sumDc += sp.dist_cropland_m;
+              cntDc++;
+            }
+            if (sp.protected_flag !== undefined) {
+              hasProt = true;
+              if (sp.protected_flag > protMax) protMax = sp.protected_flag;
+            }
           }
         }
 

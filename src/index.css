@@ -65,3 +65,37 @@
 .drawing-active .leaflet-marker-pane {
   pointer-events: none;
 }
+
+.print-only-brief {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 14mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  header,
+  .no-print,
+  .leaflet-control-container {
+    display: none !important;
+  }
+
+  .print-only-brief {
+    display: block !important;
+  }
+
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
+

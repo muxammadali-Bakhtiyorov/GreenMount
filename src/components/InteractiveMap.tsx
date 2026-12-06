@@ -26,6 +26,7 @@ import {
   WARN_AREA_KM2,
 } from '../lib/predictions';
 import {
+  getRegionLabel,
   REGION_META,
   REGION_ORDER,
   TIER_COLORS,
@@ -36,7 +37,7 @@ import {
   buildTerritorialRiskImage,
 } from '../lib/territorialOverlay';
 import { isPointInUzbekistan } from '../lib/uzBoundary';
-import type { ClientMlRiskResult } from '../lib/mlModel2030';
+import { MIN_ARID_PIXEL_NDVI, type ClientMlRiskResult } from '../lib/mlModel2030';
 import type {
   DrawnShape,
   GuardrailEvaluation,
@@ -135,32 +136,50 @@ function deduplicateVertices(pts: LatLngPoint[]): LatLngPoint[] {
 
 
 function build1KmGridPopupHtml(cell: RiskGridCell1Km, lang: Language): string {
-  const meta = REGION_META[cell.region];
-  const regLabel = lang === 'uz' ? meta.labelUz : meta.label;
+  const regLabel = getRegionLabel(cell.region, lang);
   const tierColor = TIER_COLORS[cell.cell_tier] ?? '#64748b';
+  const shareLabel =
+    lang === 'ru'
+      ? 'Доля топ-риска'
+      : lang === 'uz'
+        ? "Yuqori xavf ulushi"
+        : 'Top-risk vegetation share';
+  const pxLabel =
+    lang === 'ru'
+      ? 'Пиксели 2025'
+      : lang === 'uz'
+        ? '2025 piksellar'
+        : '2025 vegetation pixels';
   return `<div style="font-family:'DM Sans',sans-serif; font-size:12px; padding:10px 12px; min-width:220px; color:#0f172a;">
     <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; border-bottom:1px solid #e2e8f0; padding-bottom:6px; margin-bottom:6px;">
       <span style="font-weight:700; color:#0f172a;">${regLabel}</span>
-      <span style="font-weight:700; color:${tierColor};">${cell.cell_tier} Risk</span>
+      <span style="font-weight:700; color:${tierColor};">${cell.cell_tier}</span>
     </div>
     <div style="font-size:11.5px; line-height:1.6; color:#334155;">
-      <div>Top-risk vegetation share: <strong style="color:#0f172a;">${(cell.high_share * 100).toFixed(1)}%</strong></div>
-      <div>2025 vegetation pixels: <strong style="color:#0f172a;">${cell.pixels.toLocaleString()}</strong></div>
+      <div>${shareLabel}: <strong style="color:#0f172a;">${(cell.high_share * 100).toFixed(1)}%</strong></div>
+      <div>${pxLabel}: <strong style="color:#0f172a;">${cell.pixels.toLocaleString()}</strong></div>
     </div>
   </div>`;
 }
 
 function buildHotspotPopupHtml(px: HighRiskPixel, lang: Language): string {
-  const meta = REGION_META[px.region];
-  const regLabel = lang === 'uz' ? meta.labelUz : meta.label;
+  const regLabel = getRegionLabel(px.region, lang);
+  const title =
+    lang === 'ru' ? 'Очаг топ-10%' : lang === 'uz' ? 'Top-10% zona' : 'Top-Risk Zone';
+  const sub =
+    lang === 'ru'
+      ? 'Топ-10% приоритета риска на 2025–2030 гг.'
+      : lang === 'uz'
+        ? '2025–2030 NDVI pasayishi bo‘yicha top-10% xavf'
+        : 'Top 10% risk tier for 2025–2030 NDVI decline';
   return `<div style="font-family:'DM Sans',sans-serif; font-size:12px; padding:10px 12px; min-width:210px; color:#0f172a;">
     <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; border-bottom:1px solid #e2e8f0; padding-bottom:6px; margin-bottom:6px;">
-      <span style="font-weight:700; color:#dc2626;">Top-Risk Zone</span>
+      <span style="font-weight:700; color:#dc2626;">${title}</span>
       <span style="font-size:11px; color:#475569;">${regLabel}</span>
     </div>
     <div style="font-size:11.5px; line-height:1.6; color:#334155;">
-      <div>2025 NDVI greenness: <strong style="color:#0f172a;">${px.ndvi2025.toFixed(2)}</strong></div>
-      <div style="color:#64748b;">Top 10% risk tier for 2025–2030 NDVI decline</div>
+      <div>NDVI 2025: <strong style="color:#0f172a;">${px.ndvi2025.toFixed(2)}</strong></div>
+      <div style="color:#64748b;">${sub}</div>
     </div>
   </div>`;
 }
@@ -792,9 +811,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     }
 
     const hasAtlasCells = showGridLayer && activeGridCells.length > 0;
-    const hasClientRaster = Boolean(
-      showGridLayer && activeShape && activeGridCells.length === 0 && clientMlResult
-    );
+    const hasClientRaster = Boolean(showGridLayer && activeShape && clientMlResult);
 
     if (!hasAtlasCells && !hasClientRaster) return;
 
@@ -1177,20 +1194,23 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
         hs.meanNdmi !== undefined
           ? `<div>NDMI: <strong style="color:#0369a1;">${hs.meanNdmi.toFixed(2)}</strong></div>`
           : '';
+      const hotspotWord = lang === 'ru' ? 'Очаг' : lang === 'uz' ? "O'choq" : 'Hotspot';
+      const peakRiskWord = lang === 'ru' ? 'Пик риска' : lang === 'uz' ? 'Pik xavf' : 'Peak Risk';
+      const elevWord = lang === 'ru' ? 'Высота/уклон' : lang === 'uz' ? 'Balandlik/qiyalik' : 'Elev / Slope';
       const terrainLine =
         hs.elevationM !== undefined
-          ? `<div>Elev / Slope: <strong style="color:#0f172a;">${hs.elevationM} m${
+          ? `<div>${elevWord}: <strong style="color:#0f172a;">${hs.elevationM} m${
               hs.slopeDeg !== undefined ? ` · ${hs.slopeDeg}°` : ''
             }</strong></div>`
           : '';
 
       const popupHtml = `<div style="font-family:'DM Sans',sans-serif;font-size:12px;padding:8px 10px;min-width:215px;color:#0f172a;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid #e2e8f0;padding-bottom:5px;padding-right:18px;margin-bottom:5px;">
-          <span style="font-weight:700;color:#0f172a;">Hotspot #${rankNo}</span>
+          <span style="font-weight:700;color:#0f172a;">${hotspotWord} #${rankNo}</span>
           <span style="font-weight:700;color:${bg};">${hs.dominantTier}</span>
         </div>
         <div style="font-size:11.5px;line-height:1.55;color:#334155;">
-          <div>Peak Risk: <strong style="color:#0f172a;">${hs.peakRisk.toFixed(3)}</strong> (~${hs.estimatedAreaHa.toFixed(2)} ha)</div>
+          <div>${peakRiskWord}: <strong style="color:#0f172a;">${hs.peakRisk.toFixed(3)}</strong> (~${hs.estimatedAreaHa.toFixed(2)} ha)</div>
           <div>NDVI: <strong style="color:#15803d;">${hs.meanNdvi.toFixed(2)}</strong></div>
           ${ndmiLine}
           ${terrainLine}
@@ -1210,7 +1230,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
         marker.openPopup();
       }
     });
-  }, [hotspots, fieldRoute, showFieldRoute, selectedHotspotId, t]);
+  }, [hotspots, fieldRoute, showFieldRoute, selectedHotspotId, t, lang]);
 
   const finishPolygon = () => {
     const verts = deduplicateVertices(draftPoints);
@@ -1280,7 +1300,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
             <option value="all">{t.allRegions}</option>
             {REGION_ORDER.map((r) => (
               <option key={r} value={r}>
-                {lang === 'uz' ? REGION_META[r].labelUz : REGION_META[r].label}
+                {getRegionLabel(r, lang)}
               </option>
             ))}
           </select>
@@ -1439,7 +1459,9 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                   type="button"
                   disabled={!hasRiskForShape}
                   title={
-                    !hasRiskForShape && ndviResult?.status === 'ok' && ndviResult.stats.mean < 0.45
+                    !hasRiskForShape &&
+                    ndviResult?.status === 'ok' &&
+                    ndviResult.stats.mean < MIN_ARID_PIXEL_NDVI
                       ? t.lowVegBlockedMsg
                       : undefined
                   }
@@ -1654,7 +1676,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
               <option value="all">{t.allRegions}</option>
               {REGION_ORDER.map((r) => (
                 <option key={r} value={r}>
-                  {lang === 'uz' ? REGION_META[r].labelUz : REGION_META[r].label}
+                  {getRegionLabel(r, lang)}
                 </option>
               ))}
             </select>

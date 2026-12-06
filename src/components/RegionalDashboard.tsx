@@ -2,6 +2,8 @@ import React, { useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, BookOpen, Crosshair, FileText } from 'lucide-react';
 import { translations, type Language } from '../lib/i18n';
 import {
+  getRegionEcosystem,
+  getRegionLabel,
   REGION_META,
   REGION_ORDER,
   TIER_COLORS,
@@ -58,8 +60,8 @@ export const RegionalDashboard: React.FC<RegionalDashboardProps> = ({
   const sortedRows = useMemo(() => {
     return [...orderedSummaries].sort((a, b) => {
       if (sortKey === 'region') {
-        const la = lang === 'uz' ? REGION_META[a.region].labelUz : REGION_META[a.region].label;
-        const lb = lang === 'uz' ? REGION_META[b.region].labelUz : REGION_META[b.region].label;
+        const la = getRegionLabel(a.region, lang);
+        const lb = getRegionLabel(b.region, lang);
         return sortDir === 'asc' ? la.localeCompare(lb) : lb.localeCompare(la);
       }
       const av =
@@ -141,8 +143,8 @@ export const RegionalDashboard: React.FC<RegionalDashboardProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {orderedSummaries.map((row) => {
             const meta = REGION_META[row.region];
-            const label = lang === 'uz' ? meta.labelUz : meta.label;
-            const ecosystem = lang === 'uz' ? meta.ecosystemUz : meta.ecosystemEn;
+            const label = getRegionLabel(row.region, lang);
+            const ecosystem = getRegionEcosystem(row.region, lang);
             const tb = tierBreakdowns[row.region];
             const totalCells = tb?.totalCells ?? 0;
             const isSelected = selectedRegion === row.region;
@@ -329,9 +331,8 @@ export const RegionalDashboard: React.FC<RegionalDashboardProps> = ({
                   label: 'Indicative baseline rate (not a forecast)',
                 },
               ];
-              const meta = REGION_META[row.region];
-              const shortName =
-                (lang === 'uz' ? meta.labelUz : meta.label).split(' ')[0];
+              const label = getRegionLabel(row.region, lang);
+              const shortName = label.split(' ')[0];
               const isHighlighted =
                 selectedRegion === row.region || hoveredChartRegion === row.region;
 
@@ -369,7 +370,7 @@ export const RegionalDashboard: React.FC<RegionalDashboardProps> = ({
                         fill={v.color}
                       >
                         <title>
-                          {`${meta.label} · ${v.label}: ${v.val.toFixed(3)}`}
+                          {`${label} · ${v.label}: ${v.val.toFixed(3)}`}
                         </title>
                       </rect>
                     );
@@ -421,8 +422,7 @@ export const RegionalDashboard: React.FC<RegionalDashboardProps> = ({
             {orderedSummaries.map((row) => {
               const tb = tierBreakdowns[row.region];
               if (!tb || tb.totalCells === 0) return null;
-              const meta = REGION_META[row.region];
-              const label = lang === 'uz' ? meta.labelUz : meta.label;
+              const label = getRegionLabel(row.region, lang);
               const isSelected = selectedRegion === row.region;
               return (
                 <div
@@ -524,7 +524,7 @@ export const RegionalDashboard: React.FC<RegionalDashboardProps> = ({
             <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
               {sortedRows.map((row) => {
                 const meta = REGION_META[row.region];
-                const label = lang === 'uz' ? meta.labelUz : meta.label;
+                const label = getRegionLabel(row.region, lang);
                 const isSelected = selectedRegion === row.region;
                 const cellsCount = tierBreakdowns[row.region]?.totalCells ?? 0;
                 return (

@@ -84,6 +84,14 @@ export const COG_BAND_SPECS: Record<CogBandKey, CogBandSpec> = {
   },
 };
 
+export const OPTIONAL_HANSEN_LOSSYEAR_SPEC = {
+  key: 'hansen_lossyear',
+  filename: 'uz_hansen_lossyear.tif',
+  dtype: 'uint8',
+  nodata: 255,
+  units: 'year_offset_2000',
+} as const;
+
 export function getCogBaseUrl(): string {
   const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
   const raw = env?.VITE_COG_BASE_URL;
@@ -96,6 +104,18 @@ export function getCogBaseUrl(): string {
 export function isCogCovariatesConfigured(): boolean {
   const base = getCogBaseUrl();
   return base.startsWith('https://') || base.startsWith('http://');
+}
+
+export function getCogManifestUrl(baseUrl = getCogBaseUrl()): string | null {
+  const clean = baseUrl.trim().replace(/\/+$/, '');
+  if (!clean) return null;
+  return `${clean}/uz_covariates_manifest.json`;
+}
+
+export function getOptionalHansenLossyearUrl(baseUrl = getCogBaseUrl()): string | null {
+  const clean = baseUrl.trim().replace(/\/+$/, '');
+  if (!clean) return null;
+  return `${clean}/${OPTIONAL_HANSEN_LOSSYEAR_SPEC.filename}`;
 }
 
 export function getCogBandUrls(baseUrl = getCogBaseUrl()): Record<CogBandKey, string> | null {

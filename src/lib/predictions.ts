@@ -2,10 +2,10 @@ import type { GuardrailEvaluation, LatLngPoint } from '../types/deforestation';
 
 export const EMPTY_AREA_MESSAGE = 'No vegetated land in this area (water or bare ground)';
 
-export const MAX_AREA_KM2 = 200;
-export const MAX_AREA_HA = MAX_AREA_KM2 * 100; // 20,000 ha
-export const WARN_AREA_KM2 = 100;
-export const MAX_PIXELS = 250_000;
+export const MAX_AREA_KM2 = 400;
+export const MAX_AREA_HA = MAX_AREA_KM2 * 100; // 40,000 ha
+export const WARN_AREA_KM2 = 200;
+export const MAX_PIXELS = 450_000;
 const SCALE_M = 30;
 
 const EARTH_RADIUS_M = 6378137;

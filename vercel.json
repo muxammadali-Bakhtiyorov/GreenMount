@@ -12,7 +12,7 @@
   },
   "rewrites": [
     {
-      "source": "/((?!api/|assets/|pipeline/|predictions\\.csv|workbench\\.html|favicon\\.ico).*)",
+      "source": "/((?!api/|assets/|favicon\\.ico).*)",
       "destination": "/index.html"
     }
   ]

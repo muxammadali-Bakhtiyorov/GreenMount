@@ -25,8 +25,10 @@ export const REGION_ORDER: RegionId[] = [
 export interface RegionMetadata {
   id: RegionId;
   label: string;
+  labelRu: string;
   labelUz: string;
   ecosystemEn: string;
+  ecosystemRu: string;
   ecosystemUz: string;
   center: [number, number];
   bbox: [number, number, number, number]; // [minLon, minLat, maxLon, maxLat]
@@ -37,8 +39,10 @@ export const REGION_META: Record<RegionId, RegionMetadata> = {
   arslanbob: {
     id: 'arslanbob',
     label: 'Arslanbob',
+    labelRu: 'Арсланбоб',
     labelUz: 'Arslonbob',
     ecosystemEn: 'Walnut-fruit montane forest',
+    ecosystemRu: 'Горные орехово-плодовые леса',
     ecosystemUz: "Yong'oq-mevali tog' o'rmoni",
     center: [41.375, 72.975],
     bbox: [72.80, 41.25, 73.15, 41.50],
@@ -46,8 +50,10 @@ export const REGION_META: Record<RegionId, RegionMetadata> = {
   baysun: {
     id: 'baysun',
     label: 'Baysun',
+    labelRu: 'Байсун',
     labelUz: 'Boysun',
     ecosystemEn: 'Juniper & arid mountain woodland (held-out test)',
+    ecosystemRu: 'Арчовые и аридные горные редколесья (тестовый регион)',
     ecosystemUz: "Archa va qurg'oqchil tog' o'rmonzori (sinov hududi)",
     center: [38.33, 67.20],
     bbox: [66.90, 38.10, 67.50, 38.56],
@@ -56,8 +62,10 @@ export const REGION_META: Record<RegionId, RegionMetadata> = {
   charvak: {
     id: 'charvak',
     label: 'Charvak',
+    labelRu: 'Чарвак',
     labelUz: 'Chorvoq',
     ecosystemEn: 'Western Tien Shan reservoir watershed',
+    ecosystemRu: 'Водосбор Чарвакского водохранилища (Западный Тянь-Шань)',
     ecosystemUz: "G'arbiy Tyan-Shan suv ombori havzasi",
     center: [41.70, 70.05],
     bbox: [69.85, 41.55, 70.25, 41.85],
@@ -65,8 +73,10 @@ export const REGION_META: Record<RegionId, RegionMetadata> = {
   chatkal_west: {
     id: 'chatkal_west',
     label: 'Chatkal West',
+    labelRu: 'Западный Чаткал',
     labelUz: "G'arbiy Chotqol",
     ecosystemEn: 'Montane broadleaf & alpine scrub',
+    ecosystemRu: 'Горные широколиственные леса и субальпийское редколесье',
     ecosystemUz: "Tog'li keng bargli va subalp butazorlar",
     center: [41.305, 69.875],
     bbox: [69.65, 41.15, 70.10, 41.46],
@@ -74,8 +84,10 @@ export const REGION_META: Record<RegionId, RegionMetadata> = {
   nuratau: {
     id: 'nuratau',
     label: 'Nuratau',
+    labelRu: 'Нурата',
     labelUz: 'Nurota',
     ecosystemEn: 'Semi-arid ridge & pistachio-almond woodland',
+    ecosystemRu: 'Полупустынный хребет и фисташково-миндальные насаждения',
     ecosystemUz: "Yarim qurg'oqchil tizma va pista-bodomzorlar",
     center: [40.58, 66.75],
     bbox: [66.40, 40.40, 67.10, 40.76],
@@ -83,13 +95,29 @@ export const REGION_META: Record<RegionId, RegionMetadata> = {
   tugai_amudarya: {
     id: 'tugai_amudarya',
     label: 'Tugai Amudarya',
+    labelRu: 'Тугай Амударьи',
     labelUz: 'Amudaryo Toʻqayi',
     ecosystemEn: 'Riparian tugai floodplain forest',
+    ecosystemRu: 'Пойменные тугайные леса Амударьи',
     ecosystemUz: "Daryo bo'yi to'qay o'rmonlari",
     center: [42.005, 60.575],
     bbox: [60.30, 41.90, 60.85, 42.11],
   },
 };
+
+export function getRegionLabel(id: RegionId, lang: 'en' | 'ru' | 'uz'): string {
+  const m = REGION_META[id];
+  if (lang === 'uz') return m.labelUz;
+  if (lang === 'ru') return m.labelRu;
+  return m.label;
+}
+
+export function getRegionEcosystem(id: RegionId, lang: 'en' | 'ru' | 'uz'): string {
+  const m = REGION_META[id];
+  if (lang === 'uz') return m.ecosystemUz;
+  if (lang === 'ru') return m.ecosystemRu;
+  return m.ecosystemEn;
+}
 
 export const VALIDATION_METRICS = {
   heldOutRegion: 'baysun' as RegionId,
