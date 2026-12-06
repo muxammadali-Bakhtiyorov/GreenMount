@@ -41,10 +41,9 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
 from sklearn.preprocessing import SplineTransformer, StandardScaler
 
-NUM_COLS = [
+BASE_NUM_COLS = [
     "ndvi2025",
     "ndmi2025",
-    "ndvi_trend_5yr",
     "elevation",
     "aspect_sin",
     "aspect_cos",
@@ -64,7 +63,6 @@ ESA_CAT_MAP: dict[str, int] = {
     "90": 6,
     "100": 7,
 }
-IND_FEATURE_IDX = NUM_COLS.index("dist_settlement_m")
 SPLINE_DEGREE = 3
 SPLINE_N_KNOTS = 5
 
@@ -73,20 +71,26 @@ def load_region_csvs(data_dir: Path, pattern: str) -> pd.DataFrame:
     files = sorted(glob.glob(str(data_dir / pattern)))
     if not files:
         raise FileNotFoundError(
-            f"No retraining CSV files matching '{pattern}' found in {data_dir}"
+            f"No CSV files matching '{pattern}' found in {data_dir}"
         )
     frames: list[pd.DataFrame] = []
     for f in files:
         df = pd.read_csv(f)
         if "region" not in df.columns:
-            reg = Path(f).stem.replace("retrain_2025_", "")
+            reg = Path(f).stem.replace("retrain_2025_", "").replace("eval_natural_2025_", "")
             df["region"] = reg
         frames.append(df)
     combined = pd.concat(frames, ignore_index=True)
     return combined
 
 
-def prepare_dataframe(df: pd.DataFrame) -> pd.DataFrame:
+def prepare_dataframe(df: pd.DataFrame, include_pre_trend: bool) -> pd.DataFrame:
+    """
+    Build strictly leak-free start-of-period (t0 = 2020) feature matrix for 2020->2025 loss.
+    Columns are named `ndvi2025`, `ndmi2025`, and optionally `ndvi_trend_5yr` in the exported
+    JSON so browser inference at t0 = 2025 passes current 2025 Sentinel-2 indicators into
+    the corresponding start-of-period spline slots without temporal leakage.
+    """
     out = df.copy()
     if "aspect_deg" in out.columns:
         rad = np.deg2rad(pd.to_numeric(out["aspect_deg"], errors="coerce"))
@@ -95,12 +99,16 @@ def prepare_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     if "qiyalik" not in out.columns and "slope_deg" in out.columns:
         out["qiyalik"] = (pd.to_numeric(out["slope_deg"], errors="coerce") >= 15).astype(float)
 
-    if "ndvi2025" not in out.columns and "ndvi2020" in out.columns:
-        out["ndvi2025"] = out["ndvi2020"]
-    if "ndmi2025" not in out.columns:
+    if "ndvi2020" not in out.columns:
+        raise ValueError("Input CSV must contain leak-free start-of-period column 'ndvi2020'.")
+    out["ndvi2025"] = pd.to_numeric(out["ndvi2020"], errors="coerce")
+    if "ndmi2020" in out.columns:
+        out["ndmi2025"] = pd.to_numeric(out["ndmi2020"], errors="coerce")
+    else:
         out["ndmi2025"] = np.nan
-    if "ndvi_trend_5yr" not in out.columns:
-        out["ndvi_trend_5yr"] = 0.0
+
+    if include_pre_trend:
+        out["ndvi_trend_5yr"] = pd.to_numeric(out["ndvi_trend_pre"], errors="coerce").fillna(0.0)
 
     out["dist_sett_missing"] = out["dist_settlement_m"].isna().astype(float)
     out["label"] = pd.to_numeric(out["label_loss_2020_2025"], errors="coerce").fillna(0).astype(int)
@@ -111,7 +119,9 @@ def prepare_dataframe(df: pd.DataFrame) -> pd.DataFrame:
 class SplineLogitModel:
     """Exact mirror of GreenMount browser B-spline + StandardScaler + LogisticRegression."""
 
-    def __init__(self, c_reg: float = 0.25) -> None:
+    def __init__(self, num_cols: list[str], c_reg: float = 0.25) -> None:
+        self.num_cols = list(num_cols)
+        self.ind_feature_idx = self.num_cols.index("dist_settlement_m")
         self.c_reg = c_reg
         self.medians: list[float] = []
         self.bin_fill: list[float] = [0.0, 0.0]
@@ -132,16 +142,16 @@ class SplineLogitModel:
         if fit:
             self.medians = [
                 float(np.nanmedian(pd.to_numeric(df[c], errors="coerce")))
-                for c in NUM_COLS
+                for c in self.num_cols
             ]
             # Safeguard if a whole column is missing in dry synthetic tests
             self.medians = [0.0 if math.isnan(m) else m for m in self.medians]
             self.splines = []
 
-        spline_cols = [*NUM_COLS, "dist_sett_missing"]
+        spline_cols = [*self.num_cols, "dist_sett_missing"]
         spline_blocks: list[np.ndarray] = []
         for idx, col in enumerate(spline_cols):
-            if idx < len(NUM_COLS):
+            if idx < len(self.num_cols):
                 vals = pd.to_numeric(df[col], errors="coerce").fillna(self.medians[idx]).to_numpy(dtype=float)
             else:
                 vals = pd.to_numeric(df[col], errors="coerce").fillna(0.0).to_numpy(dtype=float)
@@ -214,10 +224,10 @@ class SplineLogitModel:
         coef_list = self.clf.coef_[0].tolist()
         intercept = float(self.clf.intercept_[0])
         payload: dict[str, Any] = {
-            "version": "phase4_2025_v2",
-            "num": NUM_COLS,
+            "version": "phase4_2025_v2_leakfree",
+            "num": self.num_cols,
             "median": [float(m) for m in self.medians],
-            "ind_feature": IND_FEATURE_IDX,
+            "ind_feature": self.ind_feature_idx,
             "degree": SPLINE_DEGREE,
             "knots": knots_list,
             "sc_mean": self.scaler.mean_.tolist(),
@@ -294,8 +304,13 @@ def fit_oof_calibration(
     return cal_block, best_probs
 
 
-def evaluate_loro_cv(df: pd.DataFrame, c_reg: float) -> tuple[dict[str, Any], dict[str, Any]]:
-    regions = sorted(df["region"].astype(str).unique().tolist())
+def evaluate_loro_cv(
+    train_df: pd.DataFrame,
+    eval_df: pd.DataFrame,
+    num_cols: list[str],
+    c_reg: float,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    regions = sorted(set(train_df["region"].astype(str).unique()) & set(eval_df["region"].astype(str).unique()))
     per_region: dict[str, dict[str, float]] = {}
     oof_rows: list[tuple[str, np.ndarray, np.ndarray]] = []
 
@@ -303,15 +318,15 @@ def evaluate_loro_cv(df: pd.DataFrame, c_reg: float) -> tuple[dict[str, Any], di
         raise ValueError("Need at least 2 distinct regions for Leave-One-Region-Out CV.")
 
     for hold_out in regions:
-        train_df = df[df["region"] != hold_out]
-        test_df = df[df["region"] == hold_out]
-        if test_df["label"].nunique() < 2 or train_df["label"].nunique() < 2:
+        tr = train_df[train_df["region"] != hold_out]
+        te = eval_df[eval_df["region"] == hold_out]
+        if te["label"].nunique() < 2 or tr["label"].nunique() < 2:
             print(f"[SKIP LORO] {hold_out}: single class present", file=sys.stderr)
             continue
 
-        model = SplineLogitModel(c_reg=c_reg).fit(train_df)
-        preds = model.predict_proba(test_df)
-        y_true = test_df["label"].to_numpy(dtype=int)
+        model = SplineLogitModel(num_cols=num_cols, c_reg=c_reg).fit(tr)
+        preds = model.predict_proba(te)
+        y_true = te["label"].to_numpy(dtype=int)
         oof_rows.append((hold_out, y_true, preds))
 
         pr_auc = float(average_precision_score(y_true, preds))
@@ -321,7 +336,7 @@ def evaluate_loro_cv(df: pd.DataFrame, c_reg: float) -> tuple[dict[str, Any], di
         brier_raw = float(brier_score_loss(y_true, preds))
 
         per_region[hold_out] = {
-            "n_samples": int(len(test_df)),
+            "n_samples": int(len(te)),
             "baseline_rate": round(base_rate, 4),
             "pr_auc": round(pr_auc, 4),
             "roc_auc": round(roc_auc, 4),
@@ -329,7 +344,7 @@ def evaluate_loro_cv(df: pd.DataFrame, c_reg: float) -> tuple[dict[str, Any], di
             "brier_raw": round(brier_raw, 5),
         }
         print(
-            f"[LORO {hold_out:>15s}] n={len(test_df):5d} | base={base_rate:.3f} | "
+            f"[LORO {hold_out:>15s}] n={len(te):5d} | base={base_rate:.4f} | "
             f"PR-AUC={pr_auc:.3f} | ROC-AUC={roc_auc:.3f} | "
             f"Top-10% Lift={lift_10:.2f}x | Brier={brier_raw:.4f}"
         )
@@ -370,18 +385,23 @@ def evaluate_loro_cv(df: pd.DataFrame, c_reg: float) -> tuple[dict[str, Any], di
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="GreenMount Phase 4 — 2025 Spline-Logit Retraining with LORO-CV"
+        description="GreenMount Phase 4 — Leak-Free 2020->2025 Spline-Logit Retraining with LORO-CV"
     )
     parser.add_argument(
         "--data-dir",
         type=Path,
         default=Path("retrain_data"),
-        help="Directory containing retrain_2025_*.csv exports from GEE",
+        help="Directory containing retrain_2025_*.csv (and optional eval_natural_2025_*.csv) exports from GEE",
     )
     parser.add_argument(
         "--pattern",
         default="retrain_2025_*.csv",
-        help="Glob pattern inside --data-dir",
+        help="Glob pattern for training CSVs inside --data-dir",
+    )
+    parser.add_argument(
+        "--eval-pattern",
+        default="eval_natural_2025_*.csv",
+        help="Optional glob pattern for unstratified natural-prevalence evaluation CSVs",
     )
     parser.add_argument(
         "--c-reg",
@@ -392,7 +412,7 @@ def main() -> None:
     parser.add_argument(
         "--out",
         type=Path,
-        default=Path("pipeline/model_params_2025_v2.json"),
+        default=Path("public/assets/aistudio/model_params_2025_v2.json"),
         help="Output JSON path for calibrated model parameters",
     )
     parser.add_argument(
@@ -403,19 +423,42 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    raw_df = load_region_csvs(args.data_dir, args.pattern)
-    df = prepare_dataframe(raw_df)
-    print(f"[DATA] Loaded {len(df)} rows across regions: {sorted(df['region'].unique())}")
+    raw_train = load_region_csvs(args.data_dir, args.pattern)
+    include_pre_trend = "ndvi_trend_pre" in raw_train.columns and raw_train["ndvi_trend_pre"].notna().any()
+    num_cols = (
+        ["ndvi2025", "ndmi2025", "ndvi_trend_5yr", "elevation", "aspect_sin", "aspect_cos", "dist_settlement_m", "dist_cropland_m", "treecover2000"]
+        if include_pre_trend
+        else BASE_NUM_COLS
+    )
 
-    cv_summary, calibration = evaluate_loro_cv(df, c_reg=args.c_reg)
+    train_df = prepare_dataframe(raw_train, include_pre_trend=include_pre_trend)
+    eval_files = sorted(glob.glob(str(args.data_dir / args.eval_pattern)))
+    if eval_files:
+        raw_eval = load_region_csvs(args.data_dir, args.eval_pattern)
+        eval_df = prepare_dataframe(raw_eval, include_pre_trend=include_pre_trend)
+        eval_mode = "natural_unstratified"
+    else:
+        eval_df = train_df
+        eval_mode = "stratified_training_only"
+
+    print(
+        f"[DATA] Loaded train={len(train_df)}, eval={len(eval_df)} ({eval_mode}), "
+        f"features={num_cols}, regions={sorted(train_df['region'].unique())}"
+    )
+
+    cv_summary, calibration = evaluate_loro_cv(train_df, eval_df, num_cols=num_cols, c_reg=args.c_reg)
+    if eval_mode == "stratified_training_only":
+        # Avoid encoding 50% synthetic stratification base rate into browser probabilities
+        calibration = {"preferred": "none", "note": "Stratified 50/50 sample only; uncalibrated ranking preserved."}
+
     print(
         f"\n[MACRO LORO-CV] PR-AUC={cv_summary['macro_pr_auc']:.3f} | "
         f"ROC-AUC={cv_summary['macro_roc_auc']:.3f} | "
         f"Top-10% Lift={cv_summary['macro_top10_lift']:.2f}x | "
-        f"Brier={cv_summary['macro_brier_raw']:.4f} -> {cv_summary['macro_brier_calibrated']:.4f} ({calibration.get('preferred')})"
+        f"Calibration={calibration.get('preferred')}"
     )
 
-    final_model = SplineLogitModel(c_reg=args.c_reg).fit(df)
+    final_model = SplineLogitModel(num_cols=num_cols, c_reg=args.c_reg).fit(train_df)
     payload = final_model.export_params(cv_summary, calibration=calibration)
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -424,8 +467,11 @@ def main() -> None:
 
     backtest_report = {
         "model_version": payload["version"],
-        "n_rows": int(len(df)),
-        "regions": sorted(df["region"].astype(str).unique().tolist()),
+        "eval_mode": eval_mode,
+        "features": num_cols,
+        "n_train_rows": int(len(train_df)),
+        "n_eval_rows": int(len(eval_df)),
+        "regions": sorted(train_df["region"].astype(str).unique().tolist()),
         "calibration": calibration,
         "loro_cv": cv_summary,
     }

@@ -85,10 +85,15 @@ export const PipelineDrawer: React.FC<PipelineDrawerProps> = ({
             <p className="leading-relaxed text-slate-600 pt-1">{t.guideSec2Body2}</p>
             <div className="p-3 rounded bg-emerald-50 border border-emerald-200 font-mono text-[11px] space-y-1 text-emerald-950">
               <div>
-                Held-out test ({VALIDATION_METRICS.heldOutRegion}): PR-AUC {VALIDATION_METRICS.prAuc} vs{' '}
+                Live Phase 4 ({VALIDATION_METRICS.phase4Regions}-region LORO-CV, n={VALIDATION_METRICS.phase4EvalRows.toLocaleString()}): ROC-AUC {VALIDATION_METRICS.phase4MacroRocAuc} · PR-AUC {VALIDATION_METRICS.phase4MacroPrAuc} · Top-10% Lift {VALIDATION_METRICS.phase4MacroTop10Lift}×
+              </div>
+              <div>
+                Isotonic calibration Brier: {VALIDATION_METRICS.phase4BrierUncalibrated} → {VALIDATION_METRICS.phase4BrierIsotonic}
+              </div>
+              <div>
+                Static 1 km atlas v1 ({VALIDATION_METRICS.heldOutRegion} held-out): PR-AUC {VALIDATION_METRICS.prAuc} vs{' '}
                 {VALIDATION_METRICS.prBaseline} baseline · ROC-AUC {VALIDATION_METRICS.rocAuc}
               </div>
-              <div>Development unseen regions: PR-AUC ~{VALIDATION_METRICS.devUnseenPrAuc}</div>
               <div>Verification status: 2025→2030 scores unverified until 2030 imagery exists</div>
             </div>
           </section>
@@ -98,9 +103,9 @@ export const PipelineDrawer: React.FC<PipelineDrawerProps> = ({
             <p className="leading-relaxed text-slate-600">{t.guideSec3Body}</p>
           </section>
 
-          <section className="p-3 rounded bg-amber-50 border border-amber-200 space-y-1 text-amber-950">
-            <h3 className="text-xs font-bold">{t.activeModelStatusTitle}</h3>
-            <p className="leading-relaxed text-amber-900/95">{t.activeModelStatusBody}</p>
+          <section className="p-3 rounded bg-slate-50 border border-slate-200 space-y-1 text-slate-800">
+            <h3 className="text-xs font-bold text-slate-900">{t.activeModelStatusTitle}</h3>
+            <p className="leading-relaxed text-slate-700">{t.activeModelStatusBody}</p>
           </section>
         </div>
       </aside>

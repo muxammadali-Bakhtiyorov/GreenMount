@@ -408,13 +408,16 @@ export default function App() {
     setIsScoringCovariates(true);
     setCogFallbackReason(null);
 
-    fetchCogCovariatesDetailed(
-      ndviResult.raster.bbox,
-      ndviResult.raster.width,
-      ndviResult.raster.height,
-      controller.signal
-    )
-      .then((res) => {
+    Promise.all([
+      fetchCogCovariatesDetailed(
+        ndviResult.raster.bbox,
+        ndviResult.raster.width,
+        ndviResult.raster.height,
+        controller.signal
+      ),
+      loadOptionalV2ModelParams(),
+    ])
+      .then(([res]) => {
         if (cancelled) return;
         if (res.status === 'ok') {
           setCogFallbackReason(null);

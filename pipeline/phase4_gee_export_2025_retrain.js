@@ -69,34 +69,36 @@ function summerComposite(year) {
   return ndvi.addBands(ndmi).addBands(ee.Image.constant(year).float().rename('t'));
 }
 
-// 1. Annual Summer Composites 2020..2025 + OLS Linear Trend Slope (per year)
-var years = [2020, 2021, 2022, 2023, 2024, 2025];
-var yearlyImages = years.map(function (y) {
+// 1. Pre-target 2018..2020 Summer Composites (no post-2020 leakage!) + 2025 Outcome Composite
+var preYears = [2018, 2019, 2020];
+var preImages = preYears.map(function (y) {
   return summerComposite(y);
 });
 
-var ndvi2020 = yearlyImages[0].select('ndvi_2020').rename('ndvi2020');
-var ndmi2020 = yearlyImages[0].select('ndmi_2020').rename('ndmi2020');
-var ndvi2025 = yearlyImages[5].select('ndvi_2025').rename('ndvi2025');
-var ndmi2025 = yearlyImages[5].select('ndmi_2025').rename('ndmi2025');
+var ndvi2020 = preImages[2].select('ndvi_2020').rename('ndvi2020');
+var ndmi2020 = preImages[2].select('ndmi_2020').rename('ndmi2020');
+
+var img2025 = summerComposite(2025);
+var ndvi2025 = img2025.select('ndvi_2025').rename('ndvi2025');
+var ndmi2025 = img2025.select('ndmi_2025').rename('ndmi2025');
 
 var trendCol = ee.ImageCollection(
-  yearlyImages.map(function (img, idx) {
-    var yr = years[idx];
+  preImages.map(function (img, idx) {
+    var yr = preYears[idx];
     return img.select('t').addBands(img.select('ndvi_' + yr).rename('ndvi'));
   })
 );
 var trendFit = trendCol.reduce(ee.Reducer.linearFit());
-var ndviTrend5yr = trendFit.select('scale').unmask(0).rename('ndvi_trend_5yr');
+var ndviTrendPre = trendFit.select('scale').unmask(0).rename('ndvi_trend_pre');
 
 // 2. Static & Semi-Static Spatial Covariates (aligned to Phase 2 R2 schema)
 var srtm = ee.Image('USGS/SRTMGL1_003').select('elevation');
-var glo30 = ee.ImageCollection('COPERNICUS/DEM/GLO30').select('DEM').mosaic();
+var glo30 = ee.ImageCollection('COPERNICUS/DEM/GLO30_2024_1').select('DEM').mosaic();
 var dem = srtm.unmask(glo30).round().rename('elevation');
 var slopeDeg = ee.Terrain.slope(dem).round().rename('slope_deg');
 var aspectDeg = ee.Terrain.aspect(dem).round().mod(360).rename('aspect_deg');
 
-var treecover2000 = ee.Image('UMD/hansen/global_forest_change_2023_v1_11')
+var treecover2000 = ee.Image('UMD/hansen/global_forest_change_2025_v1_13')
   .select('treecover2000')
   .unmask(0)
   .round()
@@ -154,7 +156,7 @@ var stack = ee.Image.cat([
   ndvi2025,
   ndmi2020,
   ndmi2025,
-  ndviTrend5yr,
+  ndviTrendPre,
   dem,
   slopeDeg,
   aspectDeg,
@@ -166,6 +168,27 @@ var stack = ee.Image.cat([
   structuralLoss.byte(),
   droughtStress.byte()
 ]).updateMask(forestEligible);
+
+var SELECTORS = [
+  'lon',
+  'lat',
+  'region',
+  'ndvi2020',
+  'ndvi2025',
+  'ndmi2020',
+  'ndmi2025',
+  'ndvi_trend_pre',
+  'elevation',
+  'slope_deg',
+  'aspect_deg',
+  'treecover2000',
+  'protected_flag',
+  'landcover',
+  'dist_settlement_m',
+  'dist_cropland_m',
+  'label_loss_2020_2025',
+  'label_drought_stress'
+];
 
 Object.keys(REGIONS).forEach(function (regName) {
   var geom = REGIONS[regName];
@@ -189,27 +212,29 @@ Object.keys(REGIONS).forEach(function (regName) {
     folder: DRIVE_FOLDER,
     fileNamePrefix: 'retrain_2025_' + regName,
     fileFormat: 'CSV',
-    selectors: [
-      'lon',
-      'lat',
-      'region',
-      'ndvi2020',
-      'ndvi2025',
-      'ndmi2020',
-      'ndmi2025',
-      'ndvi_trend_5yr',
-      'elevation',
-      'slope_deg',
-      'aspect_deg',
-      'treecover2000',
-      'protected_flag',
-      'landcover',
-      'dist_settlement_m',
-      'dist_cropland_m',
-      'label_loss_2020_2025',
-      'label_drought_stress'
-    ]
+    selectors: SELECTORS
+  });
+
+  // Unstratified natural-prevalence evaluation sample per region
+  var naturalEval = stack.sample({
+    region: geom.buffer(15000),
+    scale: SCALE_M,
+    numPixels: 8000,
+    seed: SEED + 101,
+    dropNulls: true,
+    tileScale: 4
+  }).map(function (f) {
+    return f.set('region', regName);
+  });
+
+  Export.table.toDrive({
+    collection: naturalEval,
+    description: 'eval_natural_2025_' + regName,
+    folder: DRIVE_FOLDER,
+    fileNamePrefix: 'eval_natural_2025_' + regName,
+    fileFormat: 'CSV',
+    selectors: SELECTORS
   });
 });
 
-print('Queued Phase 4 2025 retraining CSV exports for regions:', Object.keys(REGIONS));
+print('Queued Phase 4 leak-free 2020->2025 CSV exports for regions:', Object.keys(REGIONS));

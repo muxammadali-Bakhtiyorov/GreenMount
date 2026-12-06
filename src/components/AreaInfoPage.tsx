@@ -610,9 +610,9 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
 
         <div className="p-3 rounded bg-slate-50 border border-slate-200 text-[11px] text-slate-600 leading-relaxed space-y-1.5">
           <div>
-            <strong>Methodology & Caveats:</strong> &ldquo;Loss&rdquo; means an NDVI drop of ≥ 0.20 (covering drought, grazing, fire, crop change, and felling). Model validated on held-out <code>baysun</code> (PR-AUC 0.451 vs 0.067 baseline, ROC-AUC 0.882; dev unseen PR-AUC ~0.27). 2025→2030 scores are unverified until 2030 imagery exists; <code>kyzylkum_saxaul</code> is excluded due to too few pixels.
+            <strong>Methodology & Caveats:</strong> &ldquo;Loss&rdquo; means an NDVI drop of ≥ 0.20 (covering drought, grazing, fire, crop change, and felling). Live ROI scoring uses <code>{VALIDATION_METRICS.phase4ModelVersion}</code> (7-region LORO-CV ROC-AUC {VALIDATION_METRICS.phase4MacroRocAuc}, PR-AUC {VALIDATION_METRICS.phase4MacroPrAuc}, Top-10% Lift {VALIDATION_METRICS.phase4MacroTop10Lift}×, Brier {VALIDATION_METRICS.phase4BrierIsotonic}); the static 1 km atlas uses <code>v1</code> validated on held-out <code>baysun</code> (PR-AUC 0.451 vs 0.067 baseline, ROC-AUC 0.882). 2025→2030 scores are unverified until 2030 imagery exists.
           </div>
-          <div className="text-amber-900">
+          <div className="text-slate-700">
             <strong>{t.activeModelStatusTitle}:</strong> {t.activeModelStatusBody}
           </div>
         </div>

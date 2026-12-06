@@ -328,7 +328,7 @@ export const translations = {
     ndviTrend5yrLabel: '5-yr NDVI slope',
     activeModelStatusTitle: 'Active Model Weights & Validation Caveat',
     activeModelStatusBody:
-      'Browser inference currently runs v1 logistic-spline parameters trained on the 2020 baseline until Phase 4 retraining (model_params_2025_v2.json with 2025 NDMI & 5-yr NDVI trend) is exported from Earth Engine. Arid/saxaul mode (0.12 ≤ NDVI < 0.45) uses an unvalidated moisture/edge heuristic; ground-truth verification is required before academic or regulatory reporting.',
+      'Live browser scoring now runs Phase 4 leak-free weights (phase4_2025_v2_leakfree) combining 2025 Sentinel-2 NDVI, NDMI, 5-yr NDVI slope, and 8 30 m R2 layers with isotonic calibration (Brier 0.232 → 0.068; 7-region LORO-CV ROC-AUC 0.767, PR-AUC 0.285, Top-10% Lift 2.86×). Caveats: 2025→2030 outcomes cannot be verified until 2030 imagery exists; arid/saxaul mode (0.12 ≤ NDVI < 0.45) extrapolates below the 0.45 training domain and requires field verification; the static 6-region 1 km atlas uses v1 baseline weights.',
   },
   ru: {
     appTitle: 'GreenMount',
@@ -657,7 +657,7 @@ export const translations = {
     ndviTrend5yrLabel: '5-лет. тренд NDVI',
     activeModelStatusTitle: 'Активные веса модели и статус калибровки',
     activeModelStatusBody:
-      'Сейчас в браузере работают параметры v1 (логит-сплайн от базы 2020 г.) до экспорта Phase 4 (model_params_2025_v2.json с NDMI 2025 и 5-летним трендом NDVI) из Earth Engine. Аридный/саксауловый режим (0.12 ≤ NDVI < 0.45) использует эвристику влаги и кромки без независимой полевой валидации; для научных и ведомственных отчётов обязательна проверка на местности.',
+      'В браузере активна модель Phase 4 без утечки данных (phase4_2025_v2_leakfree): Sentinel-2 NDVI 2025, NDMI 2025, 5-летний тренд NDVI и 8 30 м слоёв R2 с изотропной калибровкой (Brier 0.232 → 0.068; кросс-валидация LORO-CV по 7 регионам: ROC-AUC 0.767, PR-AUC 0.285, Top-10% Lift 2.86×). Ограничения: факт 2025→2030 не может быть верифицирован до снимков 2030 года; аридный режим (0.12 ≤ NDVI < 0.45) работает вне зоны обучения (≥ 0.45) и требует выездной проверки; статический 1 км атлас 6 регионов построен на базовых весах v1.',
   },
   uz: {
     appTitle: 'GreenMount',
@@ -987,6 +987,6 @@ export const translations = {
     ndviTrend5yrLabel: '5 yillik NDVI trendi',
     activeModelStatusTitle: 'Faol model vaznlari va kalibrlash holati',
     activeModelStatusBody:
-      "Brauzerda hozircha 2020-yil bazasi bo'yicha o'qitilgan v1 logit-splayn parametrlari ishlaydi (Earth Engine orqali Phase 4 — model_params_2025_v2.json eksport qilinguncha). Arid/saksovul rejimi (0.12 ≤ NDVI < 0.45) mustaqil dala tekshiruvidan o'tmagan namlik va chekka evristikasiga tayanadi; ilmiy va rasmiy xulosalar uchun o'choqlarni joyida tasdiqlash shart.",
+      "Brauzerda ma'lumot sizishisiz o'qitilgan Phase 4 modeli (phase4_2025_v2_leakfree) faol: Sentinel-2 NDVI 2025, NDMI 2025, 5 yillik NDVI trendi va 8 ta 30 m R2 qatlamlari izotonik kalibrlash bilan (Brier 0.232 → 0.068; 7 hudud bo'yicha LORO-CV: ROC-AUC 0.767, PR-AUC 0.285, Top-10% Lift 2.86×). Cheklovlar: 2025→2030 natijasi 2030-yil tasvirlari chiqmaguncha tasdiqlanmaydi; arid/saksovul rejimi (0.12 ≤ NDVI < 0.45) o'qitish chegarasidan (<0.45) tashqarida ishlaydi va dala tekshiruvini talab qiladi; 6 hududli statik 1 km atlas esa v1 bazaviy vaznlarida qolmoqda.",
   },
 } as const;
