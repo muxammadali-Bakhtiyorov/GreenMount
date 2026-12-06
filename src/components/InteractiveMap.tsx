@@ -322,7 +322,9 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       : selectedRegion !== 'all'
         ? gridCells1Km.filter((c) => c.region === selectedRegion)
         : gridCells1Km;
-    return base.filter((c) => isPointInUzbekistan(c.cell_lon, c.cell_lat));
+    return base.filter(
+      (c) => c.region === 'arslanbob' || isPointInUzbekistan(c.cell_lon, c.cell_lat)
+    );
   }, [activeShape, shapeAnalysis, showGridLayer, selectedRegion, gridCells1Km]);
 
   const activeHotspotPixels = useMemo(() => {
@@ -334,7 +336,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       : selectedRegion !== 'all'
         ? highRiskPixels.filter((p) => p.region === selectedRegion)
         : highRiskPixels;
-    return base.filter((p) => isPointInUzbekistan(p.lon, p.lat));
+    return base.filter((p) => p.region === 'arslanbob' || isPointInUzbekistan(p.lon, p.lat));
   }, [showGridLayer, gridMetric, activeShape, shapeAnalysis, selectedRegion, highRiskPixels]);
 
   const activeGridCellsRef = useRef<RiskGridCell1Km[]>(activeGridCells);

@@ -43,6 +43,7 @@ export interface SeasonalBaselineStats {
   ndmi?: { median: number; p25: number; p75: number; min: number; max: number };
   ndviAnomalyVsNorm?: number;
   ndmiAnomalyVsNorm?: number;
+  ndviTrendPerYear?: number;
 }
 
 export interface NdviDroughtAnalysis {
@@ -65,7 +66,10 @@ export interface NdviAnalyzeResponse {
     startDate: string;
     endDate: string;
     maxCloud: number;
+    effectiveMaxCloud?: number;
+    cloudRelaxed?: boolean;
     baselineYear: number | null;
+    baselineWindowUsed?: string;
     scaleM: number;
     areaHa: number;
     areaKm2: number;
@@ -297,9 +301,9 @@ async function computeSeasonalBaseline(
         const yrStart = clampDateForYear(wrapsYear ? yr - 1 : yr, startMmDd);
         const yrEnd = clampDateForYear(yr, endMmDd);
         const found = await searchStacScenes(bbox, yrStart, yrEnd, seasonalCloudCap, 2);
-        if (found.length === 0) return { yr, ndviSamples: [] as number[], ndmiSamples: [] as number[] };
+        if (found.scenes.length === 0) return { yr, ndviSamples: [] as number[], ndmiSamples: [] as number[] };
         const readings = await Promise.all(
-          found.map((s) => readSceneNdvi(s, bbox, sW, sH).catch(() => null))
+          found.scenes.map((s) => readSceneNdvi(s, bbox, sW, sH).catch(() => null))
         );
         const ndviSamples: number[] = [];
         const ndmiSamples: number[] = [];
@@ -333,11 +337,15 @@ async function computeSeasonalBaseline(
   );
 
   const yearsUsed: number[] = [];
+  const perYearMeans: Array<{ yr: number; mean: number }> = [];
   const allNdvi: number[] = [];
   const allNdmi: number[] = [];
   for (const res of perYearResults) {
     if (res.ndviSamples.length > 0) {
       yearsUsed.push(res.yr);
+      const yrMean =
+        res.ndviSamples.reduce((acc, v) => acc + v, 0) / res.ndviSamples.length;
+      perYearMeans.push({ yr: res.yr, mean: yrMean });
       allNdvi.push(...res.ndviSamples);
       allNdmi.push(...res.ndmiSamples);
     }
@@ -352,6 +360,28 @@ async function computeSeasonalBaseline(
     min: Number(allNdvi[0].toFixed(4)),
     max: Number(allNdvi[allNdvi.length - 1].toFixed(4)),
   };
+
+  let ndviTrendPerYear: number | undefined;
+  if (perYearMeans.length >= 2) {
+    let mx = 0;
+    let my = 0;
+    for (const pt of perYearMeans) {
+      mx += pt.yr;
+      my += pt.mean;
+    }
+    mx /= perYearMeans.length;
+    my /= perYearMeans.length;
+    let num = 0;
+    let den = 0;
+    for (const pt of perYearMeans) {
+      const dx = pt.yr - mx;
+      num += dx * (pt.mean - my);
+      den += dx * dx;
+    }
+    if (den > 1e-6) {
+      ndviTrendPerYear = Number((num / den).toFixed(5));
+    }
+  }
 
   let ndmiSummary: SeasonalBaselineStats['ndmi'];
   if (allNdmi.length >= 2) {
@@ -371,6 +401,7 @@ async function computeSeasonalBaseline(
     sampleCount: allNdvi.length,
     ndvi: ndviSummary,
     ...(ndmiSummary ? { ndmi: ndmiSummary } : {}),
+    ...(ndviTrendPerYear !== undefined ? { ndviTrendPerYear } : {}),
   };
 }
 
@@ -381,18 +412,26 @@ function pickGridScaleM(areaKm2: number): number {
   return 50;
 }
 
+interface StacSearchResult {
+  scenes: StacFeature[];
+  effectiveMaxCloud: number;
+  cloudRelaxed: boolean;
+}
+
 async function searchStacScenes(
   bbox: [number, number, number, number],
   startDate: string,
   endDate: string,
   maxCloud: number,
   maxScenes: number
-): Promise<StacFeature[]> {
+): Promise<StacSearchResult> {
   const cleanStart = /^\d{4}-\d{2}-\d{2}$/.test(startDate) ? startDate : '2025-03-01';
   const cleanEnd = /^\d{4}-\d{2}-\d{2}$/.test(endDate) ? endDate : '2025-04-30';
   const cloudCap = Math.max(5, Math.min(95, Number.isFinite(maxCloud) ? maxCloud : 20));
+  const relaxedCap = Math.min(95, cloudCap + 25);
+  const thresholds = relaxedCap > cloudCap ? [cloudCap, relaxedCap] : [cloudCap];
 
-  for (const threshold of [cloudCap, Math.min(95, cloudCap + 25)]) {
+  for (const threshold of thresholds) {
     const resp = await fetch('https://earth-search.aws.element84.com/v1/search', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -432,23 +471,71 @@ async function searchStacScenes(
     );
     const chosen = deduped.slice(0, maxScenes);
     chosen.sort((a, b) => a.properties.datetime.localeCompare(b.properties.datetime));
-    return chosen;
+    return {
+      scenes: chosen,
+      effectiveMaxCloud: threshold,
+      cloudRelaxed: threshold > cloudCap,
+    };
   }
 
-  return [];
+  return { scenes: [], effectiveMaxCloud: cloudCap, cloudRelaxed: false };
 }
 
 function isSclClear(sclVal: number): boolean {
-  // Exclude 0=no data, 1=saturated, 3=cloud shadow, 8=cloud med, 9=cloud high, 10=cirrus, 11=snow/ice
+  // Exclude 0=no data, 1=saturated/defective, 2=dark area/topographic shadows,
+  // 3=cloud shadow, 7=unclassified, 8=cloud med, 9=cloud high, 10=thin cirrus, 11=snow/ice
   return (
     sclVal !== 0 &&
     sclVal !== 1 &&
+    sclVal !== 2 &&
     sclVal !== 3 &&
+    sclVal !== 7 &&
     sclVal !== 8 &&
     sclVal !== 9 &&
     sclVal !== 10 &&
     sclVal !== 11
   );
+}
+
+function buildSclClearMask(
+  sclArr: ArrayLike<number> | null,
+  width: number,
+  height: number
+): Uint8Array {
+  const total = width * height;
+  const clear = new Uint8Array(total);
+  clear.fill(1);
+  if (!sclArr) return clear;
+
+  // Step 1: mark invalid SCL pixels and identify core cloud/cloud-shadow pixels for 1-px halo dilation
+  const cloudCore = new Uint8Array(total);
+  for (let i = 0; i < total; i++) {
+    const v = Number(sclArr[i]);
+    if (!isSclClear(v)) {
+      clear[i] = 0;
+    }
+    if (v === 3 || v === 8 || v === 9 || v === 10) {
+      cloudCore[i] = 1;
+    }
+  }
+
+  // Step 2: 1-pixel morphological dilation around cloud/shadow pixels to suppress thin cloud edges
+  for (let r = 0; r < height; r++) {
+    for (let c = 0; c < width; c++) {
+      const idx = r * width + c;
+      if (!cloudCore[idx]) continue;
+      for (let dr = -1; dr <= 1; dr++) {
+        const nr = r + dr;
+        if (nr < 0 || nr >= height) continue;
+        for (let dc = -1; dc <= 1; dc++) {
+          const nc = c + dc;
+          if (nc < 0 || nc >= width) continue;
+          clear[nr * width + nc] = 0;
+        }
+      }
+    }
+  }
+  return clear;
 }
 
 async function readSceneNdvi(
@@ -488,6 +575,7 @@ async function readSceneNdvi(
   const nirArr = nRas[0] as ArrayLike<number>;
   const swirArr = swirRas ? (swirRas[0] as ArrayLike<number>) : null;
   const sclArr = sclRas ? (sclRas[0] as ArrayLike<number>) : null;
+  const clearMask = buildSclClearMask(sclArr, width, height);
 
   const out = new Float32Array(width * height);
   const outNdmi = new Float32Array(width * height);
@@ -495,7 +583,7 @@ async function readSceneNdvi(
   outNdmi.fill(Number.NaN);
 
   for (let i = 0; i < out.length; i++) {
-    if (sclArr && !isSclClear(Number(sclArr[i]))) continue;
+    if (!clearMask[i]) continue;
     const red = Number(redArr[i]);
     const nir = Number(nirArr[i]);
     if (
@@ -611,16 +699,25 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
 
   let width = Math.max(8, Math.round(spanLonM / scaleM));
   let height = Math.max(8, Math.round(spanLatM / scaleM));
-  const maxDim = 260;
+  const maxDim = 320;
   if (width > maxDim || height > maxDim) {
     const ratio = maxDim / Math.max(width, height);
     width = Math.max(8, Math.round(width * ratio));
     height = Math.max(8, Math.round(height * ratio));
   }
 
-  const scenes = await searchStacScenes(bbox, startDate, endDate, maxCloud, 8);
+  const stacSearch = await searchStacScenes(bbox, startDate, endDate, maxCloud, 8);
+  const scenes = stacSearch.scenes;
   const perimeterKm = computePerimeterKm(ring);
   const regionLabel = inferRegionLabel(centerLon, centerLat);
+
+  const startMmDd = /^\d{4}-\d{2}-\d{2}$/.test(startDate) ? startDate.slice(5) : '03-01';
+  const endMmDd = /^\d{4}-\d{2}-\d{2}$/.test(endDate) ? endDate.slice(5) : '04-30';
+  const wrapsYear = startMmDd > endMmDd;
+  const baseStartDate = baselineYear
+    ? clampDateForYear(wrapsYear ? baselineYear - 1 : baselineYear, startMmDd)
+    : null;
+  const baseEndDate = baselineYear ? clampDateForYear(baselineYear, endMmDd) : null;
 
   if (scenes.length === 0) {
     return {
@@ -630,7 +727,12 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
         startDate,
         endDate,
         maxCloud,
+        effectiveMaxCloud: stacSearch.effectiveMaxCloud,
+        cloudRelaxed: stacSearch.cloudRelaxed,
         baselineYear,
+        ...(baseStartDate && baseEndDate
+          ? { baselineWindowUsed: `${baseStartDate}..${baseEndDate}` }
+          : {}),
         scaleM,
         areaHa: Number(areaHa.toFixed(2)),
         areaKm2: Number(areaKm2.toFixed(3)),
@@ -664,14 +766,14 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
 
   const [sceneReadings, baselineReadings, rawSeasonalBaseline] = await Promise.all([
     Promise.all(scenes.map((s) => readSceneNdvi(s, bbox, width, height))),
-    baselineYear
+    baselineYear && baseStartDate && baseEndDate
       ? searchStacScenes(
           bbox,
-          `${baselineYear}-06-01`,
-          `${baselineYear}-09-30`,
+          baseStartDate,
+          baseEndDate,
           Math.max(maxCloud, 25),
           3
-        ).then((bScenes) => Promise.all(bScenes.map((s) => readSceneNdvi(s, bbox, width, height))))
+        ).then((bRes) => Promise.all(bRes.scenes.map((s) => readSceneNdvi(s, bbox, width, height))))
       : Promise.resolve([]),
     computeSeasonalBaseline(bbox, ring, startDate, endDate, maxCloud, width, height).catch(
       () => undefined
@@ -771,7 +873,12 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
         startDate,
         endDate,
         maxCloud,
+        effectiveMaxCloud: stacSearch.effectiveMaxCloud,
+        cloudRelaxed: stacSearch.cloudRelaxed,
         baselineYear,
+        ...(baseStartDate && baseEndDate
+          ? { baselineWindowUsed: `${baseStartDate}..${baseEndDate}` }
+          : {}),
         scaleM,
         areaHa: Number(areaHa.toFixed(2)),
         areaKm2: Number(areaKm2.toFixed(3)),
@@ -969,7 +1076,12 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
       startDate,
       endDate,
       maxCloud,
+      effectiveMaxCloud: stacSearch.effectiveMaxCloud,
+      cloudRelaxed: stacSearch.cloudRelaxed,
       baselineYear,
+      ...(baseStartDate && baseEndDate
+        ? { baselineWindowUsed: `${baseStartDate}..${baseEndDate}` }
+        : {}),
       scaleM,
       areaHa: Number(areaHa.toFixed(2)),
       areaKm2: Number(areaKm2.toFixed(3)),
@@ -1069,18 +1181,21 @@ export async function generateNdviGeoTiff(
     };
   }
 
-  // format === 's2': 6-band Sentinel-2 GeoTIFF (B2, B3, B4, B8, B11, B12)
-  const scenes = await searchStacScenes(
+  // format === 's2': lowest-cloud SCL-masked 6-band Sentinel-2 GeoTIFF (B2, B3, B4, B8, B11, B12)
+  const searchRes = await searchStacScenes(
     bbox,
     analysis.meta.startDate,
     analysis.meta.endDate,
     analysis.meta.maxCloud,
-    1
+    8
   );
-  if (scenes.length === 0) {
+  if (searchRes.scenes.length === 0) {
     throw new Error('No Sentinel-2 scene available for 6-band export.');
   }
-  const feat = scenes[0];
+  const sortedByCloud = [...searchRes.scenes].sort(
+    (a, b) => (a.properties['eo:cloud_cover'] ?? 100) - (b.properties['eo:cloud_cover'] ?? 100)
+  );
+  const feat = sortedByCloud[0];
   const centerLon = (minLon + maxLon) / 2;
   const centerLat = (minLat + maxLat) / 2;
   const utm = getUtmProj(feat, centerLon, centerLat);
@@ -1097,24 +1212,33 @@ export async function generateNdviGeoTiff(
     feat.assets.swir22?.href,
   ];
 
-  const bandArrays = await Promise.all(
-    bandHrefs.map((href) =>
-      href
-        ? getTiff(href)
-            .then((t) => t.readRasters({ bbox: utmBox, width, height, resampleMethod: 'bilinear' }))
-            .then((r) => r[0] as ArrayLike<number>)
-        : Promise.resolve(null)
-    )
-  );
+  const [bandArrays, sclRaw] = await Promise.all([
+    Promise.all(
+      bandHrefs.map((href) =>
+        href
+          ? getTiff(href)
+              .then((t) => t.readRasters({ bbox: utmBox, width, height, resampleMethod: 'bilinear' }))
+              .then((r) => r[0] as ArrayLike<number>)
+          : Promise.resolve(null)
+      )
+    ),
+    feat.assets.scl?.href
+      ? getTiff(feat.assets.scl.href)
+          .then((t) => t.readRasters({ bbox: utmBox, width, height, resampleMethod: 'nearest' }))
+          .then((r) => r[0] as ArrayLike<number>)
+          .catch(() => null)
+      : Promise.resolve(null),
+  ]);
 
+  const clearMask = buildSclClearMask(sclRaw, width, height);
   const numBands = 6;
   const interleaved = new Float32Array(width * height * numBands);
   for (let i = 0; i < width * height; i++) {
-    const inside = ndvi[i] !== null;
+    const inside = ndvi[i] !== null && clearMask[i] === 1;
     for (let b = 0; b < numBands; b++) {
       const arr = bandArrays[b];
       const val = inside && arr ? Number(arr[i]) : Number.NaN;
-      interleaved[i * numBands + b] = Number.isFinite(val) ? val : Number.NaN;
+      interleaved[i * numBands + b] = Number.isFinite(val) && val > 0 ? val : Number.NaN;
     }
   }
 

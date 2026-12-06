@@ -354,6 +354,7 @@ export interface ClientScoredPixel {
   lon: number;
   lat: number;
   ndvi2025: number;
+  ndmi2025?: number;
   risk_score: number;
   tier: RiskTier;
   elevation?: number;
@@ -411,7 +412,13 @@ export function scoreNdviRasterClientSide(
   const activeParams = loadedV2Params ?? P;
   const usesV2Spectral = activeParams.num.includes('ndmi2025');
   const ndviSlopePer30d = ndviResult.droughtAnalysis?.ndviSlopePer30d ?? 0;
-  const ndviTrend5yrApprox = ndviResult.change ? ndviResult.change.meanDiff : ndviSlopePer30d * 2;
+  const currentYear = Number(ndviResult.meta.endDate.slice(0, 4)) || 2025;
+  const ndviTrend5yrApprox =
+    ndviResult.seasonalBaseline?.ndviTrendPerYear !== undefined
+      ? ndviResult.seasonalBaseline.ndviTrendPerYear
+      : ndviResult.change
+        ? ndviResult.change.meanDiff / Math.max(1, currentYear - ndviResult.change.baselineYear)
+        : 0;
 
   const total = width * height;
   const hasFullCovariates = Boolean(
@@ -596,6 +603,10 @@ export function scoreNdviRasterClientSide(
       risk_score: Number(entry.score.toFixed(4)),
       tier,
     };
+    const rawNdmi = ndmi && entry.idx < ndmi.length ? ndmi[entry.idx] : null;
+    if (rawNdmi !== null && rawNdmi !== undefined && Number.isFinite(rawNdmi)) {
+      px.ndmi2025 = Number(rawNdmi.toFixed(4));
+    }
     if (hasFullCovariates && covariates) {
       const i = entry.idx;
       if (Number.isFinite(covariates.elevation[i])) px.elevation = Math.round(covariates.elevation[i]);

@@ -441,6 +441,16 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                     </div>
                   </div>
 
+                  {ndviResult.meta.cloudRelaxed && (
+                    <div className="flex items-start gap-2 rounded border border-amber-200 bg-amber-50/90 px-3 py-1.5 text-[11px] text-amber-950">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                      <span>
+                        {t.cloudRelaxedNote} ({ndviResult.meta.maxCloud}% →{' '}
+                        {ndviResult.meta.effectiveMaxCloud ?? ndviResult.meta.maxCloud}%)
+                      </span>
+                    </div>
+                  )}
+
                   <div
                     className={`flex items-start gap-2 rounded px-3 py-2 border ${
                       isAridMode
@@ -548,6 +558,12 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                             >
                               {t.seasonalAnomalyLabel}: {anom >= 0 ? '+' : ''}
                               {anom.toFixed(2)}
+                            </span>
+                          )}
+                          {sb.ndviTrendPerYear !== undefined && (
+                            <span>
+                              {t.ndviTrend5yrLabel}: {sb.ndviTrendPerYear >= 0 ? '+' : ''}
+                              {sb.ndviTrendPerYear.toFixed(3)}/yr
                             </span>
                           )}
                         </div>

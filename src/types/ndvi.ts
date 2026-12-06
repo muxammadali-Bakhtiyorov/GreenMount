@@ -36,6 +36,7 @@ export interface SeasonalBaselineStats {
   ndmi?: { median: number; p25: number; p75: number; min: number; max: number };
   ndviAnomalyVsNorm?: number;
   ndmiAnomalyVsNorm?: number;
+  ndviTrendPerYear?: number;
 }
 
 export interface NdviDroughtAnalysis {
@@ -58,7 +59,10 @@ export interface NdviAnalyzeResult {
     startDate: string;
     endDate: string;
     maxCloud: number;
+    effectiveMaxCloud?: number;
+    cloudRelaxed?: boolean;
     baselineYear: number | null;
+    baselineWindowUsed?: string;
     scaleM: number;
     areaHa: number;
     areaKm2: number;

@@ -333,12 +333,16 @@ export default function App() {
   }, [gridCells1Km, selectedRegion]);
 
   const uzGridCells1Km = useMemo(
-    () => gridCells1Km.filter((c) => isPointInUzbekistan(c.cell_lon, c.cell_lat)),
+    () =>
+      gridCells1Km.filter(
+        (c) => c.region === 'arslanbob' || isPointInUzbekistan(c.cell_lon, c.cell_lat)
+      ),
     [gridCells1Km]
   );
 
   const uzHighRiskPixels = useMemo(
-    () => highRiskPixels.filter((p) => isPointInUzbekistan(p.lon, p.lat)),
+    () =>
+      highRiskPixels.filter((p) => p.region === 'arslanbob' || isPointInUzbekistan(p.lon, p.lat)),
     [highRiskPixels]
   );
 
@@ -1036,16 +1040,17 @@ export default function App() {
       setIsExportOpen(false);
       if (!clientMlResult.isRelativeFallback) {
         const header =
-          'lon,lat,ndvi2025,risk_score,tier,elevation_m,slope_deg,qiyalik,treecover2000_pct,landcover,protected_flag,dist_settlement_m,dist_cropland_m';
+          'lon,lat,ndvi2025,ndmi2025,risk_score,tier,elevation_m,slope_deg,qiyalik,treecover2000_pct,landcover,protected_flag,dist_settlement_m,dist_cropland_m';
         const rows = clientMlResult.samplePixels.map(
           (p) =>
-            `${p.lon},${p.lat},${p.ndvi2025.toFixed(4)},${p.risk_score.toFixed(4)},${p.tier},${p.elevation ?? ''},${p.slope ?? ''},${p.qiyalik ?? ''},${p.treecover2000 ?? ''},${p.landcover ?? ''},${p.protected_flag ?? ''},${p.dist_settlement_m ?? ''},${p.dist_cropland_m ?? ''}`
+            `${p.lon},${p.lat},${p.ndvi2025.toFixed(4)},${p.ndmi2025 !== undefined ? p.ndmi2025.toFixed(4) : ''},${p.risk_score.toFixed(4)},${p.tier},${p.elevation ?? ''},${p.slope ?? ''},${p.qiyalik ?? ''},${p.treecover2000 ?? ''},${p.landcover ?? ''},${p.protected_flag ?? ''},${p.dist_settlement_m ?? ''},${p.dist_cropland_m ?? ''}`
         );
         triggerDownload('client_ml_pixels_10f.csv', [header, ...rows].join('\n'), 'text/csv;charset=utf-8');
       } else {
-        const header = 'lon,lat,ndvi2025,risk_score,tier';
+        const header = 'lon,lat,ndvi2025,ndmi2025,risk_score,tier';
         const rows = clientMlResult.samplePixels.map(
-          (p) => `${p.lon},${p.lat},${p.ndvi2025.toFixed(4)},${p.risk_score.toFixed(4)},${p.tier}`
+          (p) =>
+            `${p.lon},${p.lat},${p.ndvi2025.toFixed(4)},${p.ndmi2025 !== undefined ? p.ndmi2025.toFixed(4) : ''},${p.risk_score.toFixed(4)},${p.tier}`
         );
         triggerDownload('client_ml_pixels.csv', [header, ...rows].join('\n'), 'text/csv;charset=utf-8');
       }

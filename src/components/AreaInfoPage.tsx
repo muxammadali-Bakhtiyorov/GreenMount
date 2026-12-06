@@ -608,8 +608,13 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
           </div>
         )}
 
-        <div className="p-3 rounded bg-slate-50 border border-slate-200 text-[11px] text-slate-600 leading-relaxed">
-          <strong>Methodology & Caveats:</strong> &ldquo;Loss&rdquo; means an NDVI drop of ≥ 0.20 (covering drought, grazing, fire, crop change, and felling). Model validated on held-out <code>baysun</code> (PR-AUC 0.451 vs 0.067 baseline, ROC-AUC 0.882; dev unseen PR-AUC ~0.27). 2025→2030 scores are unverified until 2030 imagery exists; <code>kyzylkum_saxaul</code> is excluded due to too few pixels.
+        <div className="p-3 rounded bg-slate-50 border border-slate-200 text-[11px] text-slate-600 leading-relaxed space-y-1.5">
+          <div>
+            <strong>Methodology & Caveats:</strong> &ldquo;Loss&rdquo; means an NDVI drop of ≥ 0.20 (covering drought, grazing, fire, crop change, and felling). Model validated on held-out <code>baysun</code> (PR-AUC 0.451 vs 0.067 baseline, ROC-AUC 0.882; dev unseen PR-AUC ~0.27). 2025→2030 scores are unverified until 2030 imagery exists; <code>kyzylkum_saxaul</code> is excluded due to too few pixels.
+          </div>
+          <div className="text-amber-900">
+            <strong>{t.activeModelStatusTitle}:</strong> {t.activeModelStatusBody}
+          </div>
         </div>
       </section>
 
@@ -778,7 +783,11 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                 <h3 className="text-sm font-bold text-slate-900">{t.sectionVegetation}</h3>
                 <p className="text-xs text-slate-500 mt-0.5">
                   {ndviResult?.status === 'ok'
-                    ? `${ndviResult.meta.startDate} → ${ndviResult.meta.endDate} · < ${ndviResult.meta.maxCloud}% · ${t.scaleLabel}: ${ndviResult.meta.scaleM} m`
+                    ? `${ndviResult.meta.startDate} → ${ndviResult.meta.endDate} · < ${
+                        ndviResult.meta.effectiveMaxCloud ?? ndviResult.meta.maxCloud
+                      }%${
+                        ndviResult.meta.cloudRelaxed ? ` (${t.cloudRelaxedNote})` : ''
+                      } · ${t.scaleLabel}: ${ndviResult.meta.scaleM} m`
                     : t.vegetationSubtitleFallback}
                 </p>
               </div>
@@ -918,6 +927,12 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                           >
                             {t.seasonalAnomalyLabel}: {anom >= 0 ? '+' : ''}
                             {anom.toFixed(3)}
+                          </span>
+                        )}
+                        {sb.ndviTrendPerYear !== undefined && (
+                          <span>
+                            {t.ndviTrend5yrLabel}: {sb.ndviTrendPerYear >= 0 ? '+' : ''}
+                            {sb.ndviTrendPerYear.toFixed(3)}/yr
                           </span>
                         )}
                       </div>

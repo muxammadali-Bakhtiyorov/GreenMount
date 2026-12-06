@@ -324,6 +324,11 @@ export const translations = {
     removeWatchlistItem: 'Remove from watchlist',
     lastCheckedLabel: 'Checked',
     hotspotsUnit: 'hotspots',
+    cloudRelaxedNote: 'Cloud filter relaxed automatically (low clear-sky coverage in window)',
+    ndviTrend5yrLabel: '5-yr NDVI slope',
+    activeModelStatusTitle: 'Active Model Weights & Validation Caveat',
+    activeModelStatusBody:
+      'Browser inference currently runs v1 logistic-spline parameters trained on the 2020 baseline until Phase 4 retraining (model_params_2025_v2.json with 2025 NDMI & 5-yr NDVI trend) is exported from Earth Engine. Arid/saxaul mode (0.12 ≤ NDVI < 0.45) uses an unvalidated moisture/edge heuristic; ground-truth verification is required before academic or regulatory reporting.',
   },
   ru: {
     appTitle: 'GreenMount',
@@ -648,6 +653,11 @@ export const translations = {
     removeWatchlistItem: 'Удалить из списка',
     lastCheckedLabel: 'Проверено',
     hotspotsUnit: 'очаг.',
+    cloudRelaxedNote: 'Порог облачности автоматически ослаблен (мало ясных сцен в окне)',
+    ndviTrend5yrLabel: '5-лет. тренд NDVI',
+    activeModelStatusTitle: 'Активные веса модели и статус калибровки',
+    activeModelStatusBody:
+      'Сейчас в браузере работают параметры v1 (логит-сплайн от базы 2020 г.) до экспорта Phase 4 (model_params_2025_v2.json с NDMI 2025 и 5-летним трендом NDVI) из Earth Engine. Аридный/саксауловый режим (0.12 ≤ NDVI < 0.45) использует эвристику влаги и кромки без независимой полевой валидации; для научных и ведомственных отчётов обязательна проверка на местности.',
   },
   uz: {
     appTitle: 'GreenMount',
@@ -973,5 +983,10 @@ export const translations = {
     removeWatchlistItem: "Ro'yxatdan o'chirish",
     lastCheckedLabel: 'Tekshirilgan',
     hotspotsUnit: "o'choq",
+    cloudRelaxedNote: 'Bulut chegarasi avtomatik yumshatildi (tanlangan davrda toza tasvir kam)',
+    ndviTrend5yrLabel: '5 yillik NDVI trendi',
+    activeModelStatusTitle: 'Faol model vaznlari va kalibrlash holati',
+    activeModelStatusBody:
+      "Brauzerda hozircha 2020-yil bazasi bo'yicha o'qitilgan v1 logit-splayn parametrlari ishlaydi (Earth Engine orqali Phase 4 — model_params_2025_v2.json eksport qilinguncha). Arid/saksovul rejimi (0.12 ≤ NDVI < 0.45) mustaqil dala tekshiruvidan o'tmagan namlik va chekka evristikasiga tayanadi; ilmiy va rasmiy xulosalar uchun o'choqlarni joyida tasdiqlash shart.",
   },
 } as const;

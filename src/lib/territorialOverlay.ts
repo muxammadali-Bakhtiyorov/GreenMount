@@ -62,8 +62,11 @@ export function buildTerritorialRiskImage(
   metric: GridColorMetric,
   clipShape?: DrawnShape | null
 ): TerritorialImageResult | null {
-  const uzCells = cells.filter((c) => isPointInUzbekistan(c.cell_lon, c.cell_lat));
+  const uzCells = cells.filter(
+    (c) => c.region === 'arslanbob' || isPointInUzbekistan(c.cell_lon, c.cell_lat)
+  );
   if (uzCells.length === 0) return null;
+  const includesArslanbob = uzCells.some((c) => c.region === 'arslanbob');
 
   let minLon = Infinity;
   let maxLon = -Infinity;
@@ -265,7 +268,9 @@ export function buildTerritorialRiskImage(
   }
 
   ctx.putImageData(imgData, 0, 0);
-  clipCanvasToUzbekistan(ctx, minLon, maxLon, minLat, maxLat, width, height);
+  if (!includesArslanbob) {
+    clipCanvasToUzbekistan(ctx, minLon, maxLon, minLat, maxLat, width, height);
+  }
 
   if (clipShape) {
     clipCanvasToShape(ctx, clipShape, minLon, maxLon, minLat, maxLat, width, height);
@@ -284,8 +289,11 @@ export function buildTerritorialHotspotImage(
   pixels: HighRiskPixel[],
   clipShape?: DrawnShape | null
 ): TerritorialImageResult | null {
-  const uzPixels = pixels.filter((p) => isPointInUzbekistan(p.lon, p.lat));
+  const uzPixels = pixels.filter(
+    (p) => p.region === 'arslanbob' || isPointInUzbekistan(p.lon, p.lat)
+  );
   if (uzPixels.length === 0) return null;
+  const includesArslanbob = uzPixels.some((p) => p.region === 'arslanbob');
 
   let minLon = Infinity;
   let maxLon = -Infinity;
@@ -432,7 +440,9 @@ export function buildTerritorialHotspotImage(
   }
 
   ctx.putImageData(imgData, 0, 0);
-  clipCanvasToUzbekistan(ctx, minLon, maxLon, minLat, maxLat, width, height);
+  if (!includesArslanbob) {
+    clipCanvasToUzbekistan(ctx, minLon, maxLon, minLat, maxLat, width, height);
+  }
 
   if (clipShape) {
     clipCanvasToShape(ctx, clipShape, minLon, maxLon, minLat, maxLat, width, height);
