@@ -21,7 +21,7 @@ and exports calibrated parameters JSON (`model_params_2025_v2.json`) matching
 Usage:
   python pipeline/phase4_train_2025_model.py \
       --data-dir ./retrain_data \
-      --out pipeline/model_params_2025_v2.json
+      --out src/data/model_params_2025_v2.json
 """
 
 from __future__ import annotations
@@ -257,51 +257,106 @@ def compute_top10_lift(y_true: np.ndarray, y_score: np.ndarray) -> float:
     return top_rate / base_rate
 
 
-def fit_oof_calibration(
+def _to_logit(probs: np.ndarray) -> np.ndarray:
+    p_clip = np.clip(probs, 1e-6, 1.0 - 1e-6)
+    return np.log(p_clip / (1.0 - p_clip))
+
+
+def _fit_platt_and_isotonic(
     y_true: np.ndarray, raw_probs: np.ndarray
-) -> tuple[dict[str, Any], np.ndarray]:
-    if len(y_true) < 20 or len(np.unique(y_true)) < 2:
-        brier_raw = float(brier_score_loss(y_true, raw_probs)) if len(y_true) > 0 else 0.0
+) -> tuple[LogisticRegression, np.ndarray, IsotonicRegression, np.ndarray]:
+    logits = _to_logit(raw_probs).reshape(-1, 1)
+    platt = LogisticRegression(C=10.0, max_iter=1000)
+    platt.fit(logits, y_true)
+    sigmoid_probs = platt.predict_proba(logits)[:, 1]
+
+    iso = IsotonicRegression(out_of_bounds="clip")
+    iso_probs = iso.fit_transform(raw_probs, y_true)
+    return platt, sigmoid_probs, iso, iso_probs
+
+
+def fit_oof_calibration(
+    oof_rows: list[tuple[str, np.ndarray, np.ndarray]]
+) -> tuple[dict[str, Any], dict[str, float]]:
+    oof_y = np.concatenate([r[1] for r in oof_rows])
+    oof_p = np.concatenate([r[2] for r in oof_rows])
+    if len(oof_y) < 20 or len(np.unique(oof_y)) < 2:
+        brier_raw = float(brier_score_loss(oof_y, oof_p)) if len(oof_y) > 0 else 0.0
         return {
             "preferred": "none",
             "brier_score_uncalibrated": round(brier_raw, 5),
-        }, raw_probs
+        }, {reg: float(brier_score_loss(ry, rp)) for reg, ry, rp in oof_rows}
 
-    brier_raw = float(brier_score_loss(y_true, raw_probs))
+    brier_raw = float(brier_score_loss(oof_y, oof_p))
 
-    # 1. Platt sigmoid calibration (fits logistic curve on raw probabilities)
-    platt = LogisticRegression(C=10.0, max_iter=1000)
-    platt.fit(raw_probs.reshape(-1, 1), y_true)
-    platt_a = float(platt.coef_[0][0])
-    platt_b = float(platt.intercept_[0])
-    sigmoid_probs = platt.predict_proba(raw_probs.reshape(-1, 1))[:, 1]
-    brier_sigmoid = float(brier_score_loss(y_true, sigmoid_probs))
+    # Nested LORO calibration evaluation: fit Platt/Isotonic on K-1 regions and score held-out region
+    nested_sig_preds: list[np.ndarray] = []
+    nested_iso_preds: list[np.ndarray] = []
+    nested_y: list[np.ndarray] = []
+    per_reg_sig: dict[str, np.ndarray] = {}
+    per_reg_iso: dict[str, np.ndarray] = {}
 
-    # 2. Isotonic calibration (monotone piecewise linear breakpoints)
-    iso = IsotonicRegression(out_of_bounds="clip")
-    iso_probs = iso.fit_transform(raw_probs, y_true)
-    brier_isotonic = float(brier_score_loss(y_true, iso_probs))
+    if len(oof_rows) >= 2:
+        for reg, te_y, te_p in oof_rows:
+            tr_y_parts = [r[1] for r in oof_rows if r[0] != reg]
+            tr_p_parts = [r[2] for r in oof_rows if r[0] != reg]
+            tr_y = np.concatenate(tr_y_parts)
+            tr_p = np.concatenate(tr_p_parts)
+            if len(np.unique(tr_y)) >= 2:
+                fold_platt, _, fold_iso, _ = _fit_platt_and_isotonic(tr_y, tr_p)
+                sig_te = fold_platt.predict_proba(_to_logit(te_p).reshape(-1, 1))[:, 1]
+                iso_te = fold_iso.transform(te_p)
+            else:
+                sig_te = te_p
+                iso_te = te_p
+            per_reg_sig[reg] = sig_te
+            per_reg_iso[reg] = iso_te
+            nested_sig_preds.append(sig_te)
+            nested_iso_preds.append(iso_te)
+            nested_y.append(te_y)
 
-    best_probs = raw_probs
+        y_eval = np.concatenate(nested_y)
+        brier_sigmoid = float(brier_score_loss(y_eval, np.concatenate(nested_sig_preds)))
+        brier_isotonic = float(brier_score_loss(y_eval, np.concatenate(nested_iso_preds)))
+    else:
+        _, sig_in, _, iso_in = _fit_platt_and_isotonic(oof_y, oof_p)
+        brier_sigmoid = float(brier_score_loss(oof_y, sig_in))
+        brier_isotonic = float(brier_score_loss(oof_y, iso_in))
+        per_reg_sig[oof_rows[0][0]] = sig_in
+        per_reg_iso[oof_rows[0][0]] = iso_in
+
+    # Fit final deployment calibrators on full OOF predictions
+    platt_final, _, iso_final, _ = _fit_platt_and_isotonic(oof_y, oof_p)
+    platt_a = float(platt_final.coef_[0][0])
+    platt_b = float(platt_final.intercept_[0])
+
     preferred = "none"
     if brier_isotonic <= brier_sigmoid and brier_isotonic < brier_raw:
         preferred = "isotonic"
-        best_probs = iso_probs
+        chosen_per_reg = per_reg_iso
     elif brier_sigmoid < brier_raw:
         preferred = "sigmoid"
-        best_probs = sigmoid_probs
+        chosen_per_reg = per_reg_sig
+    else:
+        chosen_per_reg = {reg: rp for reg, _, rp in oof_rows}
+
+    per_reg_brier_cal = {
+        reg: float(brier_score_loss(ry, chosen_per_reg[reg]))
+        for reg, ry, _ in oof_rows
+    }
 
     cal_block: dict[str, Any] = {
         "preferred": preferred,
+        "platt_space": "logit",
         "brier_score_uncalibrated": round(brier_raw, 5),
         "brier_score_sigmoid": round(brier_sigmoid, 5),
         "brier_score_isotonic": round(brier_isotonic, 5),
         "platt_a": round(platt_a, 6),
         "platt_b": round(platt_b, 6),
-        "isotonic_x": [round(float(x), 6) for x in iso.X_thresholds_],
-        "isotonic_y": [round(float(y), 6) for y in iso.y_thresholds_],
+        "isotonic_x": [round(float(x), 6) for x in iso_final.X_thresholds_],
+        "isotonic_y": [round(float(y), 6) for y in iso_final.y_thresholds_],
     }
-    return cal_block, best_probs
+    return cal_block, per_reg_brier_cal
 
 
 def evaluate_loro_cv(
@@ -350,14 +405,9 @@ def evaluate_loro_cv(
         )
 
     if oof_rows:
-        oof_y = np.concatenate([r[1] for r in oof_rows])
-        oof_p = np.concatenate([r[2] for r in oof_rows])
-        calibration, cal_probs = fit_oof_calibration(oof_y, oof_p)
-        offset = 0
-        for reg, reg_y, _ in oof_rows:
-            reg_cal = cal_probs[offset : offset + len(reg_y)]
-            offset += len(reg_y)
-            per_region[reg]["brier_calibrated"] = round(float(brier_score_loss(reg_y, reg_cal)), 5)
+        calibration, per_reg_brier_cal = fit_oof_calibration(oof_rows)
+        for reg, b_cal in per_reg_brier_cal.items():
+            per_region[reg]["brier_calibrated"] = round(b_cal, 5)
     else:
         calibration = {"preferred": "none"}
 
@@ -412,13 +462,13 @@ def main() -> None:
     parser.add_argument(
         "--out",
         type=Path,
-        default=Path("public/assets/aistudio/model_params_2025_v2.json"),
+        default=Path("src/data/model_params_2025_v2.json"),
         help="Output JSON path for calibrated model parameters",
     )
     parser.add_argument(
         "--backtest-out",
         type=Path,
-        default=Path("pipeline/backtest_2020_2025_report.json"),
+        default=Path("public/assets/aistudio/backtest_2020_2025_report.json"),
         help="Output JSON path for 2020->2025 LORO backtest & calibration metrics",
     )
     args = parser.parse_args()

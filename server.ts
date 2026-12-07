@@ -2,14 +2,64 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import express from 'express';
-import { generateNdviGeoTiff, runNdviAnalyze } from './server/ndviAnalyze.js';
+import {
+  generateNdviGeoTiff,
+  isValidationError,
+  runNdviAnalyze,
+  ValidationError,
+} from './server/ndviAnalyze.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
 
+function parseOptionalNumber(raw: unknown, defaultVal: number | null, field: string): number | null {
+  if (raw === undefined || raw === null || raw === '') return defaultVal;
+  if (typeof raw === 'number') return raw;
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  throw new ValidationError(`Invalid ${field} parameter.`);
+}
+
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (IS_PROD && !process.env.ALLOW_EMBEDDING) {
+      res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+      res.setHeader('Content-Security-Policy', "frame-ancestors 'self'");
+    } else {
+      res.setHeader(
+        'Content-Security-Policy',
+        "frame-ancestors 'self' https://aistudio.google.com https://*.googleusercontent.com"
+      );
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '1mb' }));
+  app.use(
+    (
+      err: unknown,
+      _req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (err instanceof SyntaxError && 'body' in err) {
+        res.status(400).json({ error: 'Invalid JSON payload.' });
+        return;
+      }
+      if (err instanceof Error && 'type' in err && (err as { type?: string }).type === 'entity.too.large') {
+        res.status(413).json({ error: 'Invalid request payload: exceeds 1MB limit.' });
+        return;
+      }
+      next(err);
+    }
+  );
 
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -29,14 +79,22 @@ async function startServer() {
 
   app.post('/api/ndvi-analyze', async (req, res) => {
     try {
-      const { polygon, bbox, startDate, endDate, maxCloud, baselineYear } = req.body ?? {};
+      if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+        throw new ValidationError('Invalid JSON payload.');
+      }
+      const { polygon, bbox, startDate, endDate, maxCloud, baselineYear } = req.body as Record<
+        string,
+        unknown
+      >;
+      const parsedCloud = parseOptionalNumber(maxCloud, 20, 'maxCloud') ?? 20;
+      const parsedBaseline = parseOptionalNumber(baselineYear, null, 'baselineYear');
       const result = await runNdviAnalyze({
-        polygon,
-        bbox,
-        startDate,
-        endDate,
-        maxCloud: typeof maxCloud === 'number' ? maxCloud : Number(maxCloud ?? 20),
-        baselineYear: baselineYear ? Number(baselineYear) : null,
+        polygon: polygon as [number, number][] | undefined,
+        bbox: bbox as [number, number, number, number],
+        startDate: startDate as string | undefined,
+        endDate: endDate as string | undefined,
+        maxCloud: parsedCloud,
+        baselineYear: parsedBaseline,
       });
       const jsonStr = JSON.stringify(result);
       const acceptEncoding = String(req.headers['accept-encoding'] ?? '');
@@ -50,34 +108,59 @@ async function startServer() {
       res.setHeader('Content-Type', 'application/json');
       res.send(jsonStr);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'NDVI analysis failed.';
-      const status =
-        msg.includes('limit') || msg.includes('Invalid') || msg.includes('positive area')
-          ? 400
-          : 500;
-      res.status(status).json({ error: msg });
+      if (isValidationError(err)) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Invalid request parameters.',
+        });
+        return;
+      }
+      console.error('[ndvi-analyze] Internal error:', err);
+      res.status(500).json({ error: 'NDVI analysis failed.' });
     }
   });
 
   app.post('/api/ndvi-geotiff', async (req, res) => {
     try {
-      const { polygon, bbox, startDate, endDate, maxCloud, baselineYear, format } = req.body ?? {};
-      const fmt = format === 's2' ? 's2' : format === 'diff' ? 'diff' : 'ndvi';
+      if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+        throw new ValidationError('Invalid JSON payload.');
+      }
+      const { polygon, bbox, startDate, endDate, maxCloud, baselineYear, format } =
+        req.body as Record<string, unknown>;
+      if (
+        format !== undefined &&
+        format !== 'ndvi' &&
+        format !== 's2' &&
+        format !== 'diff'
+      ) {
+        throw new ValidationError('Invalid format parameter: must be ndvi, s2, or diff.');
+      }
+      const fmt: 'ndvi' | 's2' | 'diff' =
+        format === 's2' || format === 'diff' ? format : 'ndvi';
+      const parsedCloud = parseOptionalNumber(maxCloud, 20, 'maxCloud') ?? 20;
+      const parsedBaseline = parseOptionalNumber(baselineYear, null, 'baselineYear');
+
       const { buffer, filename } = await generateNdviGeoTiff({
-        polygon,
-        bbox,
-        startDate,
-        endDate,
-        maxCloud: typeof maxCloud === 'number' ? maxCloud : Number(maxCloud ?? 20),
-        baselineYear: baselineYear ? Number(baselineYear) : null,
+        polygon: polygon as [number, number][] | undefined,
+        bbox: bbox as [number, number, number, number],
+        startDate: startDate as string | undefined,
+        endDate: endDate as string | undefined,
+        maxCloud: parsedCloud,
+        baselineYear: parsedBaseline,
         format: fmt,
       });
+      const safeFilename = filename.replace(/[^a-zA-Z0-9._-]/g, '_');
       res.setHeader('Content-Type', 'image/tiff');
-      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
       res.send(buffer);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'GeoTIFF export failed.';
-      res.status(500).json({ error: msg });
+      if (isValidationError(err)) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Invalid request parameters.',
+        });
+        return;
+      }
+      console.error('[ndvi-geotiff] Internal error:', err);
+      res.status(500).json({ error: 'GeoTIFF export failed.' });
     }
   });
 

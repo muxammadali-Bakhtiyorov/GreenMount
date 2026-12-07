@@ -20,12 +20,16 @@ import {
   X,
 } from 'lucide-react';
 import type { CogFallbackReason } from '../lib/cogCovariates';
-import { buildFieldBriefMarkdown } from '../lib/fieldBrief';
+import {
+  buildFieldBriefMarkdown,
+  buildFieldBriefText,
+  type FieldBriefParams,
+} from '../lib/fieldBrief';
 import type { FieldRouteResult, HotspotCauseHint, LocalizedHotspot } from '../lib/hotspotClusters';
-import { translations, type Language } from '../lib/i18n';
+import { getCauseHintLabel, translations, type Language } from '../lib/i18n';
 import { determineVegetationMode, type VegetationMode } from '../lib/mlModel2030';
 import { triggerDownload } from '../lib/predictions';
-import { TIER_COLORS } from '../lib/risk2030Data';
+import { getTierLabel, TIER_COLORS } from '../lib/risk2030Data';
 import type { DrawnShape } from '../types/deforestation';
 import type { DroughtDiagnosis, NdviAnalyzeResult, NdviQueryParams } from '../types/ndvi';
 import type { RiskTier } from '../types/risk2030';
@@ -219,7 +223,7 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
               <div className="text-xs text-slate-600 mt-0.5 flex flex-wrap items-center gap-x-2">
                 {activeShape && (
                   <span className="font-mono tabular-nums">
-                    {activeShape.areaHa.toFixed(1)} ha ({(activeShape.areaHa / 100).toFixed(2)} km²)
+                    {activeShape.areaHa.toFixed(1)} {t.haUnit} ({(activeShape.areaHa / 100).toFixed(2)} km²)
                   </span>
                 )}
                 {activeShape && riskSummary && riskSummary.regionLabels.length > 0 && (
@@ -320,7 +324,7 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                         className="font-bold"
                         style={{ color: TIER_COLORS[riskSummary.overallTier] }}
                       >
-                        {riskSummary.overallTier} {t.riskWordSuffix}
+                        {getTierLabel(riskSummary.overallTier, lang)} {t.riskWordSuffix}
                       </span>
                       {riskSummary.meanRisk !== undefined && (
                         <span className="font-mono text-[10px] text-slate-400 tabular-nums">
@@ -341,7 +345,7 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                     className="font-bold"
                     style={{ color: TIER_COLORS[riskSummary.overallTier] }}
                   >
-                    {riskSummary.overallTier} {t.riskWordSuffix}
+                    {getTierLabel(riskSummary.overallTier, lang)} {t.riskWordSuffix}
                   </span>
                 </div>
                 <span className="h-6 w-px bg-slate-200 shrink-0" />
@@ -516,12 +520,12 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                           </span>
                           {da.structuralLossHa !== undefined && (
                             <span className="text-red-800 font-semibold">
-                              {t.structuralLossLabel}: {da.structuralLossHa.toFixed(1)} ha
+                              {t.structuralLossLabel}: {da.structuralLossHa.toFixed(1)} {t.haUnit}
                             </span>
                           )}
                           {da.droughtStressHa !== undefined && (
                             <span className="text-amber-800 font-semibold">
-                              {t.droughtStressLabel}: {da.droughtStressHa.toFixed(1)} ha
+                              {t.droughtStressLabel}: {da.droughtStressHa.toFixed(1)} {t.haUnit}
                             </span>
                           )}
                         </div>
@@ -563,7 +567,7 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                           {sb.ndviTrendPerYear !== undefined && (
                             <span>
                               {t.ndviTrend5yrLabel}: {sb.ndviTrendPerYear >= 0 ? '+' : ''}
-                              {sb.ndviTrendPerYear.toFixed(3)}/yr
+                              {sb.ndviTrendPerYear.toFixed(3)}{t.perYrSuffix}
                             </span>
                           )}
                         </div>
@@ -782,13 +786,13 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                         className="text-lg font-bold mt-0.5"
                         style={{ color: TIER_COLORS[riskSummary.overallTier] }}
                       >
-                        {riskSummary.overallTier} {t.riskWordSuffix}
+                        {getTierLabel(riskSummary.overallTier, lang)} {t.riskWordSuffix}
                       </div>
                       {riskSummary.meanRisk !== undefined && (
                         <div className="text-[10px] font-mono tabular-nums text-slate-400 mt-0.5">
                           {riskSummary.meanRisk.toFixed(3)}
                           {riskSummary.scoredPixels !== undefined
-                            ? ` · ${riskSummary.scoredPixels.toLocaleString()} px`
+                            ? ` · ${riskSummary.scoredPixels.toLocaleString()} ${t.pxUnit}`
                             : ''}
                         </div>
                       )}
@@ -813,7 +817,7 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                               className="w-2.5 h-2.5 rounded-xs shrink-0"
                               style={{ backgroundColor: TIER_COLORS[tier] }}
                             />
-                            {tier}
+                            {getTierLabel(tier, lang)}
                           </span>
                           <span className="font-semibold text-slate-900">
                             {riskSummary.tierCounts![tier].toLocaleString()}
@@ -827,7 +831,7 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500 font-mono tabular-nums px-0.5">
                       {(riskSummary.priorLossPixels ?? 0) > 0 && (
                         <span>
-                          {t.priorLossMaskedLabel}: {riskSummary.priorLossPixels?.toLocaleString()} px
+                          {t.priorLossMaskedLabel}: {riskSummary.priorLossPixels?.toLocaleString()} {t.pxUnit}
                         </span>
                       )}
                       {riskSummary.modelVersion && (
@@ -844,55 +848,72 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                     <div className="text-[11px] text-amber-800">{t.multiRegionWarning}</div>
                   )}
 
-                  {activeShape && (
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => window.print()}
-                        className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-800 font-semibold text-[11px] hover:bg-slate-50"
-                      >
-                        <Printer className="w-3.5 h-3.5 text-slate-600" />
-                        {t.printReportBtn}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const regionLabel =
-                            riskSummary.regionLabels.join(', ') ||
-                            ndviResult?.meta.regionLabel ||
-                            t.selectedArea;
-                          const md = buildFieldBriefMarkdown({
-                            lang,
-                            activeShape,
-                            regionLabel,
-                            ndviResult,
-                            riskSummary: {
-                              overallTier: riskSummary.overallTier,
-                              meanRisk: riskSummary.meanRisk ?? 0,
-                              maxRisk: riskSummary.maxRisk ?? 0,
-                              highSharePct: riskSummary.topRiskPct,
-                              highElevatedPct: riskSummary.highElevPct,
-                              scoredPixels: riskSummary.scoredPixels ?? 0,
-                              vegetationMode: riskSummary.vegetationMode,
-                              priorLossPixels: riskSummary.priorLossPixels,
-                              modelVersion: riskSummary.modelVersion,
-                              hasFullCovariates: !riskSummary.isRelativeFallback,
-                            },
-                            hotspots,
-                          });
-                          triggerDownload(
-                            `greenmount_field_brief_${activeShape.id}.md`,
-                            md,
-                            'text/markdown;charset=utf-8'
-                          );
-                        }}
-                        className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-800 font-semibold text-[11px] hover:bg-slate-50"
-                      >
-                        <Download className="w-3.5 h-3.5 text-slate-600" />
-                        {t.downloadBriefBtn}
-                      </button>
-                    </div>
-                  )}
+                  {activeShape && (() => {
+                    const createBriefParams = (): FieldBriefParams => ({
+                      lang,
+                      activeShape,
+                      regionLabel:
+                        riskSummary.regionLabels.join(', ') ||
+                        ndviResult?.meta.regionLabel ||
+                        t.selectedArea,
+                      ndviResult,
+                      riskSummary: {
+                        overallTier: riskSummary.overallTier,
+                        meanRisk: riskSummary.meanRisk ?? 0,
+                        maxRisk: riskSummary.maxRisk ?? 0,
+                        highSharePct: riskSummary.topRiskPct,
+                        highElevatedPct: riskSummary.highElevPct,
+                        scoredPixels: riskSummary.scoredPixels ?? 0,
+                        vegetationMode: riskSummary.vegetationMode,
+                        priorLossPixels: riskSummary.priorLossPixels,
+                        modelVersion: riskSummary.modelVersion,
+                        hasFullCovariates: !riskSummary.isRelativeFallback,
+                      },
+                      hotspots,
+                    });
+                    return (
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => window.print()}
+                          className="flex-1 min-w-[92px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-800 font-semibold text-[11px] hover:bg-slate-50 whitespace-nowrap"
+                        >
+                          <Printer className="w-3.5 h-3.5 text-slate-600" />
+                          {t.printReportBtn}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const md = buildFieldBriefMarkdown(createBriefParams());
+                            triggerDownload(
+                              `greenmount_field_brief_${activeShape.id}.md`,
+                              md,
+                              'text/markdown;charset=utf-8'
+                            );
+                          }}
+                          className="flex-1 min-w-[92px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-800 font-semibold text-[11px] hover:bg-slate-50 whitespace-nowrap"
+                        >
+                          <Download className="w-3.5 h-3.5 text-slate-600" />
+                          {t.downloadBriefBtn}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const txt = buildFieldBriefText(createBriefParams());
+                            triggerDownload(
+                              `greenmount_field_brief_${activeShape.id}.txt`,
+                              txt,
+                              'text/plain;charset=utf-8'
+                            );
+                          }}
+                          className="flex-1 min-w-[92px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-800 font-semibold text-[11px] hover:bg-slate-50 whitespace-nowrap"
+                        >
+                          <Download className="w-3.5 h-3.5 text-slate-600" />
+                          {t.downloadBriefTxtBtn}
+                        </button>
+                      </div>
+                    );
+                  })()}
 
                   {riskSummary.hasRegionOverlap && (
                     <button
@@ -1002,7 +1023,7 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                                       className="font-semibold"
                                       style={{ color: TIER_COLORS[hs.dominantTier] }}
                                     >
-                                      {hs.dominantTier}
+                                      {getTierLabel(hs.dominantTier, lang)}
                                     </span>
                                     <span className="text-slate-300">·</span>
                                     <span className="text-slate-600 truncate">
@@ -1010,8 +1031,8 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                                     </span>
                                   </div>
                                   <div className="font-mono tabular-nums text-[10px] text-slate-500">
-                                    {hs.centerLat.toFixed(4)}°N, {hs.centerLon.toFixed(4)}°E · ~{hs.estimatedAreaHa.toFixed(2)} ha
-                                    {hs.elevationM !== undefined ? ` · ${hs.elevationM} m` : ''}
+                                    {hs.centerLat.toFixed(4)}°N, {hs.centerLon.toFixed(4)}°E · ~{hs.estimatedAreaHa.toFixed(2)} {t.haUnit}
+                                    {hs.elevationM !== undefined ? ` · ${hs.elevationM} ${t.mUnit}` : ''}
                                   </div>
                                 </div>
                                 <div className="text-right shrink-0 font-mono tabular-nums">
@@ -1045,7 +1066,7 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                   className="text-lg font-bold mt-0.5"
                   style={{ color: TIER_COLORS[riskSummary.overallTier] }}
                 >
-                  {riskSummary.overallTier} {t.riskWordSuffix}
+                  {getTierLabel(riskSummary.overallTier, lang)} {t.riskWordSuffix}
                 </div>
               </div>
               <div className="p-3 rounded bg-slate-50 border border-slate-200">
@@ -1084,12 +1105,12 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
             <h1 className="text-lg font-bold">{t.fieldBriefTitle}</h1>
             <p className="text-[11px] text-slate-600 mt-0.5">
               {riskSummary.regionLabels.join(', ') || ndviResult?.meta.regionLabel || t.selectedArea} ·{' '}
-              {activeShape.areaHa.toFixed(1)} ha ({(activeShape.areaHa / 100).toFixed(2)} km²)
+              {activeShape.areaHa.toFixed(1)} {t.haUnit} ({(activeShape.areaHa / 100).toFixed(2)} km²)
             </p>
           </div>
           <div className="text-right font-mono text-[11px] text-slate-600">
             <div>{new Date().toISOString().slice(0, 10)}</div>
-            <div>{riskSummary.overallTier} {t.riskWordSuffix}</div>
+            <div>{getTierLabel(riskSummary.overallTier, lang)} {t.riskWordSuffix}</div>
           </div>
         </div>
 
@@ -1147,7 +1168,7 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                   <th className="p-1.5 border border-slate-300">{t.centroid}</th>
                   <th className="p-1.5 border border-slate-300 text-right">{t.areaLabel}</th>
                   <th className="p-1.5 border border-slate-300 text-right">{t.metricMaxRisk}</th>
-                  <th className="p-1.5 border border-slate-300">{t.droughtSignalTitle}</th>
+                  <th className="p-1.5 border border-slate-300">{t.hotspotDriverCol}</th>
                 </tr>
               </thead>
               <tbody>
@@ -1158,12 +1179,14 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                       {hs.centerLat.toFixed(4)}°N, {hs.centerLon.toFixed(4)}°E
                     </td>
                     <td className="p-1.5 border border-slate-300 text-right font-mono">
-                      {hs.estimatedAreaHa.toFixed(2)} ha
+                      {hs.estimatedAreaHa.toFixed(2)} {t.haUnit}
                     </td>
                     <td className="p-1.5 border border-slate-300 text-right font-mono">
                       {hs.peakRisk.toFixed(3)}
                     </td>
-                    <td className="p-1.5 border border-slate-300">{hs.causeHint}</td>
+                    <td className="p-1.5 border border-slate-300">
+                      {getCauseHintLabel(hs.causeHint, lang)}
+                    </td>
                   </tr>
                 ))}
               </tbody>

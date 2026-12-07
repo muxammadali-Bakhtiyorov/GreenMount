@@ -119,6 +119,31 @@ export function getRegionEcosystem(id: RegionId, lang: 'en' | 'ru' | 'uz'): stri
   return m.ecosystemEn;
 }
 
+const TIER_LABELS: Record<'en' | 'ru' | 'uz', Record<RiskTier, string>> = {
+  en: {
+    High: 'High',
+    Elevated: 'Elevated',
+    Medium: 'Medium',
+    Low: 'Low',
+  },
+  ru: {
+    High: 'Высокий',
+    Elevated: 'Повышенный',
+    Medium: 'Средний',
+    Low: 'Низкий',
+  },
+  uz: {
+    High: 'Yuqori',
+    Elevated: 'Oshgan',
+    Medium: "O'rta",
+    Low: 'Past',
+  },
+};
+
+export function getTierLabel(tier: RiskTier, lang: 'en' | 'ru' | 'uz'): string {
+  return TIER_LABELS[lang][tier] ?? tier;
+}
+
 export const VALIDATION_METRICS = {
   heldOutRegion: 'baysun' as RegionId,
   prAuc: 0.451,

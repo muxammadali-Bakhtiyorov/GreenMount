@@ -22,6 +22,7 @@ export interface MlModelParams2030 {
   version?: string;
   calibration?: {
     preferred?: 'sigmoid' | 'isotonic' | 'none';
+    platt_space?: 'logit' | 'prob';
     platt_a?: number;
     platt_b?: number;
     isotonic_x?: readonly number[];
@@ -123,7 +124,14 @@ function applyCalibration(
     isNum(cal.platt_a) &&
     isNum(cal.platt_b)
   ) {
-    const z = cal.platt_a * rawProb + cal.platt_b;
+    const xIn =
+      cal.platt_space === 'logit'
+        ? Math.log(
+            Math.min(1 - 1e-6, Math.max(1e-6, rawProb)) /
+              (1 - Math.min(1 - 1e-6, Math.max(1e-6, rawProb)))
+          )
+        : rawProb;
+    const z = cal.platt_a * xIn + cal.platt_b;
     return Math.min(0.9999, Math.max(0.0001, 1 / (1 + Math.exp(-z))));
   }
   if (
@@ -243,9 +251,9 @@ export interface ClientMlRiskResult {
   width: number;
   height: number;
   bbox: [number, number, number, number];
-  /** Per-pixel raw risk_score (null when pixel is outside polygon, cloud-masked, prior Hansen loss, or below biome NDVI mask) */
+  /** Per-pixel isotonically calibrated 5-year v2 loss probability (or null when masked by boundary, clouds, Hansen prior loss, or biome NDVI floor) */
   scores: (number | null)[];
-  /** Per-pixel relative within-polygon RiskTier (p90=High Top 10%, p70-p90=Elevated, p40-p70=Medium, <p40=Low) */
+  /** Per-pixel relative within-polygon RiskTier (p90=High Top 10%, p70-p90=Elevated, p40-p70=Medium, <p40=Low) for map visualization & hotspot triage */
   tiers: (RiskTier | null)[];
   scoredPixels: number;
   totalValidPixels: number;
@@ -383,17 +391,33 @@ export function scoreNdviRasterClientSide(
       s = cached;
     }
 
-    if (vegetationMode === 'arid_saxaul' && !usesV2Spectral) {
-      const moistureDeficit = Number.isFinite(validNdmi)
-        ? Math.max(0, Math.min(0.28, (0.05 - validNdmi) * 0.55))
-        : 0.04;
-      const trendPenalty =
-        ndviSlopePer30d < 0 ? Math.max(0, Math.min(0.18, -ndviSlopePer30d * 1.1)) : 0;
-      const sparseEdgeBonus = val < 0.24 ? 0.06 : 0;
-      s = Math.max(
-        0.02,
-        Math.min(0.95, s * 0.65 + moistureDeficit + trendPenalty + sparseEdgeBonus)
-      );
+    if (vegetationMode === 'arid_saxaul') {
+      if (isCalibrated) {
+        const moistureDeficit = Number.isFinite(validNdmi)
+          ? Math.max(0, Math.min(0.06, (0.04 - validNdmi) * 0.22))
+          : 0.015;
+        const slopePenalty =
+          ndviSlopePer30d < 0 ? Math.max(0, Math.min(0.04, -ndviSlopePer30d * 0.25)) : 0;
+        const multiYearPenalty =
+          ndviTrend5yrApprox < 0 ? Math.max(0, Math.min(0.03, -ndviTrend5yrApprox * 0.3)) : 0;
+        const trendPenalty = Math.max(slopePenalty, multiYearPenalty);
+        const sparseEdgeBonus = val < 0.24 ? 0.015 : 0;
+        s = Math.max(
+          0.005,
+          Math.min(0.32, s * 0.85 + moistureDeficit + trendPenalty + sparseEdgeBonus)
+        );
+      } else {
+        const moistureDeficit = Number.isFinite(validNdmi)
+          ? Math.max(0, Math.min(0.28, (0.05 - validNdmi) * 0.55))
+          : 0.04;
+        const trendPenalty =
+          ndviSlopePer30d < 0 ? Math.max(0, Math.min(0.18, -ndviSlopePer30d * 1.1)) : 0;
+        const sparseEdgeBonus = val < 0.24 ? 0.06 : 0;
+        s = Math.max(
+          0.02,
+          Math.min(0.95, s * 0.65 + moistureDeficit + trendPenalty + sparseEdgeBonus)
+        );
+      }
     }
 
     scores[i] = s;
@@ -529,7 +553,7 @@ export function scoreNdviRasterClientSide(
   const highSharePct = (tierCounts.High / scoredPixels) * 100;
   const highElevPct = ((tierCounts.High + tierCounts.Elevated) / scoredPixels) * 100;
 
-  // Overall Risk Level badge strictly reflects RAW ML scores (NOT forced 10% relative map coloring)
+  // Overall Risk Level badge reflects calibrated v2 5-year loss probabilities (NOT the forced p90 top-10% map coloring)
   const rawHighSharePct = (rawHighCount / scoredPixels) * 100;
   const rawHighElevPct = ((rawHighCount + rawElevCount) / scoredPixels) * 100;
   const rawMedPlusPct = ((rawHighCount + rawElevCount + rawMedCount) / scoredPixels) * 100;

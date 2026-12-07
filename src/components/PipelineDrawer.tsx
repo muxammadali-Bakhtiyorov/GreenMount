@@ -1,7 +1,7 @@
 import React, { useEffect } from 'react';
 import { X } from 'lucide-react';
 import { translations, type Language } from '../lib/i18n';
-import { VALIDATION_METRICS } from '../lib/risk2030Data';
+import { getRegionLabel, VALIDATION_METRICS } from '../lib/risk2030Data';
 
 interface PipelineDrawerProps {
   lang?: Language;
@@ -66,9 +66,11 @@ export const PipelineDrawer: React.FC<PipelineDrawerProps> = ({
             <h3 className="text-sm font-bold text-slate-900">{t.guideSec1Title}</h3>
             <p className="leading-relaxed text-slate-600">{t.guideSec1Body}</p>
             <div className="p-3 rounded bg-slate-50 border border-slate-200 font-mono text-[11px] space-y-1 text-slate-700">
-              <div>Loss definition: NDVI drop ≥ {VALIDATION_METRICS.ndviDropThreshold.toFixed(2)}</div>
-              <div>Causes included: drought, grazing, fire, crop change, felling</div>
-              <div>Excluded region: {VALIDATION_METRICS.excludedRegion} (too few pixels)</div>
+              <div>{t.pipelineLossDef} {VALIDATION_METRICS.ndviDropThreshold.toFixed(2)}</div>
+              <div>{t.pipelineCauses}</div>
+              <div>
+                {t.pipelineExcluded} {VALIDATION_METRICS.excludedRegion} {t.pipelineExcludedReason}
+              </div>
             </div>
           </section>
 
@@ -76,25 +78,25 @@ export const PipelineDrawer: React.FC<PipelineDrawerProps> = ({
             <h3 className="text-sm font-bold text-slate-900">{t.guideSec2Title}</h3>
             <p className="leading-relaxed text-slate-600">{t.guideSec2Body1}</p>
             <ul className="list-disc pl-4 space-y-1 text-slate-600 font-mono text-[11px]">
-              <li>risk_score: within-region ranking (higher = riskier, NOT a probability)</li>
-              <li>tier / cell_tier: Low, Medium, Elevated, High (High = top 10% in region)</li>
-              <li>ndvi2025: 2025 vegetation greenness baseline</li>
-              <li>cell_lon, cell_lat: ~1 km cell center (mean_risk, max_risk, high_share)</li>
-              <li>indicative_loss_share: indicative baseline rate only (not a forecast)</li>
+              <li>{t.pipelineColRiskScore}</li>
+              <li>{t.pipelineColTier}</li>
+              <li>{t.pipelineColNdvi}</li>
+              <li>{t.pipelineColCell}</li>
+              <li>{t.pipelineColBaseline}</li>
             </ul>
             <p className="leading-relaxed text-slate-600 pt-1">{t.guideSec2Body2}</p>
             <div className="p-3 rounded bg-emerald-50 border border-emerald-200 font-mono text-[11px] space-y-1 text-emerald-950">
               <div>
-                Live Phase 4 ({VALIDATION_METRICS.phase4Regions}-region LORO-CV, n={VALIDATION_METRICS.phase4EvalRows.toLocaleString()}): ROC-AUC {VALIDATION_METRICS.phase4MacroRocAuc} · PR-AUC {VALIDATION_METRICS.phase4MacroPrAuc} · Top-10% Lift {VALIDATION_METRICS.phase4MacroTop10Lift}×
+                {t.pipelineLiveSummary} ({VALIDATION_METRICS.phase4Regions} LORO-CV, n={VALIDATION_METRICS.phase4EvalRows.toLocaleString()}): ROC-AUC {VALIDATION_METRICS.phase4MacroRocAuc} · PR-AUC {VALIDATION_METRICS.phase4MacroPrAuc} · Top-10% Lift {VALIDATION_METRICS.phase4MacroTop10Lift}×
               </div>
               <div>
-                Isotonic calibration Brier: {VALIDATION_METRICS.phase4BrierUncalibrated} → {VALIDATION_METRICS.phase4BrierIsotonic}
+                {t.pipelineCalibrationSummary}: Brier {VALIDATION_METRICS.phase4BrierUncalibrated} → {VALIDATION_METRICS.phase4BrierIsotonic}
               </div>
               <div>
-                Static 1 km atlas v1 ({VALIDATION_METRICS.heldOutRegion} held-out): PR-AUC {VALIDATION_METRICS.prAuc} vs{' '}
-                {VALIDATION_METRICS.prBaseline} baseline · ROC-AUC {VALIDATION_METRICS.rocAuc}
+                {t.pipelineAtlasSummary} ({getRegionLabel(VALIDATION_METRICS.heldOutRegion, lang)} {t.heldOutValidationTag}): PR-AUC {VALIDATION_METRICS.prAuc} /{' '}
+                {VALIDATION_METRICS.prBaseline} {t.baselineWord} · ROC-AUC {VALIDATION_METRICS.rocAuc}
               </div>
-              <div>Verification status: 2025→2030 scores unverified until 2030 imagery exists</div>
+              <div>{t.pipelineVerificationStatus}</div>
             </div>
           </section>
 

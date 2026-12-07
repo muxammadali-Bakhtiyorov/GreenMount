@@ -87,7 +87,7 @@ export const HighRiskPixelsTable: React.FC<HighRiskPixelsTableProps> = ({
           </h3>
           <span className="font-mono text-slate-500 tabular-nums">
             {pixels.length > 0
-              ? `${t.showingRowsPrefix} ${rows.length} ${t.ofLabel} ${filteredAll.length.toLocaleString()} High-tier ${t.pixelsLabel} (${t.maxLabel} ${MAX_DISPLAY_ROWS})`
+              ? `${t.showingRowsPrefix} ${rows.length} ${t.ofLabel} ${filteredAll.length.toLocaleString()} ${t.highTierWord} ${t.pixelsLabel} (${t.maxLabel} ${MAX_DISPLAY_ROWS})`
               : t.hotspotsTableSubEmpty}
           </span>
         </div>
@@ -132,17 +132,17 @@ export const HighRiskPixelsTable: React.FC<HighRiskPixelsTableProps> = ({
           <thead className="sticky top-0 bg-white z-10 shadow-[inset_0_-1px_0_#e2e8f0]">
             <tr className="font-mono text-[11px] text-slate-600">
               <th className="py-2 px-3 text-left font-semibold whitespace-nowrap font-sans">
-                region
+                {t.colRegionId}
               </th>
               {(
                 [
-                  ['lon', 'lon'],
-                  ['lat', 'lat'],
-                  ['risk_score', 'risk_score (within-region)'],
-                  ['ndvi2025', 'ndvi2025'],
+                  ['lon', t.colLon],
+                  ['lat', t.colLat],
+                  ['risk_score', t.colRiskWithinRegion],
+                  ['ndvi2025', t.colNdvi2025],
                 ] as [SortKey, string][]
               ).map(([key, label]) => (
-                <th key={key} className="py-2 px-3 text-right font-semibold whitespace-nowrap">
+                <th key={key} className="py-2 px-3 text-right font-semibold whitespace-nowrap font-sans">
                   <button
                     type="button"
                     onClick={() => handleSort(key)}
@@ -153,7 +153,7 @@ export const HighRiskPixelsTable: React.FC<HighRiskPixelsTableProps> = ({
                   </button>
                 </th>
               ))}
-              <th className="py-2 px-3 text-left font-semibold whitespace-nowrap">tier</th>
+              <th className="py-2 px-3 text-left font-semibold whitespace-nowrap font-sans">{t.colTier}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
@@ -192,7 +192,7 @@ export const HighRiskPixelsTable: React.FC<HighRiskPixelsTableProps> = ({
                       {px.ndvi2025.toFixed(3)}
                     </td>
                     <td className="py-1.5 px-3 text-left font-sans font-semibold text-red-700">
-                      High (Top 10%)
+                      {t.riskHighLabel}
                     </td>
                   </tr>
                 );

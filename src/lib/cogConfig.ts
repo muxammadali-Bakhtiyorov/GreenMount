@@ -92,22 +92,43 @@ export const OPTIONAL_HANSEN_LOSSYEAR_SPEC = {
   units: 'year_offset_2000',
 } as const;
 
+function sanitizeCogBaseUrl(candidate: string): string {
+  const trimmed = candidate.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  try {
+    const u = new URL(trimmed);
+    if (u.username || u.password) return '';
+    if (u.protocol === 'https:') {
+      return u.toString().replace(/\/+$/, '');
+    }
+    if (
+      u.protocol === 'http:' &&
+      (u.hostname === 'localhost' || u.hostname === '127.0.0.1')
+    ) {
+      return u.toString().replace(/\/+$/, '');
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
 export function getCogBaseUrl(): string {
   const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
   const raw = env?.VITE_COG_BASE_URL;
   if (typeof raw === 'string' && raw.trim().length > 0) {
-    return raw.trim().replace(/\/+$/, '');
+    const validated = sanitizeCogBaseUrl(raw);
+    if (validated) return validated;
   }
   return DEFAULT_UZ_COG_BASE_URL;
 }
 
 export function isCogCovariatesConfigured(): boolean {
-  const base = getCogBaseUrl();
-  return base.startsWith('https://') || base.startsWith('http://');
+  return sanitizeCogBaseUrl(getCogBaseUrl()).length > 0;
 }
 
 export function getCogManifestUrl(baseUrl = getCogBaseUrl()): string | null {
-  const clean = baseUrl.trim().replace(/\/+$/, '');
+  const clean = sanitizeCogBaseUrl(baseUrl);
   if (!clean) return null;
   return `${clean}/uz_covariates_manifest.json`;
 }

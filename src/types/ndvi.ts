@@ -115,16 +115,17 @@ export interface NdviQueryParams {
 }
 
 export const NDVI_LEGEND_ITEMS: Array<{
+  id: 'bare' | 'sparse' | 'grassland' | 'shrub' | 'dense' | 'very_dense';
   range: string;
   label: string;
   color: string;
 }> = [
-  { range: '0 - 0.1', label: 'Bare / Water', color: '#b91c1c' },
-  { range: '0.1 - 0.3', label: 'Sparse', color: '#ea580c' },
-  { range: '0.3 - 0.5', label: 'Grassland', color: '#fde047' },
-  { range: '0.5 - 0.7', label: 'Shrub / Crop', color: '#84cc16' },
-  { range: '0.7 - 0.85', label: 'Dense', color: '#16a34a' },
-  { range: '0.85+', label: 'Very Dense', color: '#14532d' },
+  { id: 'bare', range: '0 - 0.1', label: 'Bare / Water', color: '#b91c1c' },
+  { id: 'sparse', range: '0.1 - 0.3', label: 'Sparse', color: '#ea580c' },
+  { id: 'grassland', range: '0.3 - 0.5', label: 'Grassland', color: '#fde047' },
+  { id: 'shrub', range: '0.5 - 0.7', label: 'Shrub / Crop', color: '#84cc16' },
+  { id: 'dense', range: '0.7 - 0.85', label: 'Dense', color: '#16a34a' },
+  { id: 'very_dense', range: '0.85+', label: 'Very Dense', color: '#14532d' },
 ];
 
 export function parseGeoJsonToDrawnShape(

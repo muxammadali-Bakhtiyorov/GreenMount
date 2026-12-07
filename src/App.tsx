@@ -42,6 +42,7 @@ import {
 import { translations, type Language } from './lib/i18n';
 import {
   estimateAreaPixelsAt30m,
+  formatNdviAreaLimitMessage,
   triggerDownload,
 } from './lib/predictions';
 import {
@@ -708,14 +709,20 @@ export default function App() {
       } catch (err: unknown) {
         if (controller.signal.aborted) return;
         setNdviResult(null);
-        setNdviErrorMsg(err instanceof Error ? err.message : 'Unable to analyze Sentinel-2 NDVI.');
+        const fallbackErr =
+          lang === 'ru'
+            ? 'Не удалось выполнить анализ Sentinel-2 NDVI.'
+            : lang === 'uz'
+              ? 'Sentinel-2 NDVI tahlilini bajarib bo‘lmadi.'
+              : 'Unable to analyze Sentinel-2 NDVI.';
+        setNdviErrorMsg(err instanceof Error ? err.message : fallbackErr);
       } finally {
         if (!controller.signal.aborted) {
           setIsNdviAnalyzing(false);
         }
       }
     },
-    []
+    [lang]
   );
 
   const startSequentialAnalysis = useCallback(
@@ -741,13 +748,13 @@ export default function App() {
               state: 'blocked',
               areaKm2,
               estimatedPixels: estimateAreaPixelsAt30m(shape.areaHa),
-              message: `Area too large (${areaKm2.toFixed(1)} km² > 400 km² limit for Sentinel-2 NDVI check). Draw a smaller box or polygon.`,
+              message: formatNdviAreaLimitMessage(areaKm2, lang),
             }
           : {
               state: 'nominal',
               areaKm2,
               estimatedPixels: estimateAreaPixelsAt30m(shape.areaHa),
-              message: `Area ${areaKm2.toFixed(2)} km².`,
+              message: formatNdviAreaLimitMessage(areaKm2, lang),
             };
 
       setGuardrail(ndviGuardrail);
@@ -764,22 +771,23 @@ export default function App() {
         void executeNdviAnalyze(shape, ndviParams);
       }
     },
-    [ensureHighRiskPixelsLoaded, executeNdviAnalyze, ndviParams]
+    [ensureHighRiskPixelsLoaded, executeNdviAnalyze, lang, ndviParams]
   );
 
   const handleSaveCurrentToWatchlist = useCallback(() => {
     if (!activeShape) return;
+    const tCurr = translations[lang];
     const regionLabel =
       unifiedRiskSummary?.regionLabels[0] ||
       (ndviResult?.status === 'ok' ? ndviResult.meta.regionLabel : '') ||
-      'Uzbekistan ROI';
+      tCurr.defaultRoiName;
     const [minLon, minLat, maxLon, maxLat] = activeShape.bbox;
     const cLat = ((minLat + maxLat) / 2).toFixed(3);
     const cLon = ((minLon + maxLon) / 2).toFixed(3);
     const defaultName =
       regionLabel && regionLabel !== 'Uzbekistan'
         ? `${regionLabel} (${cLat}°N, ${cLon}°E)`
-        : `Polygon ${cLat}°N, ${cLon}°E`;
+        : `${tCurr.defaultPolygonPrefix} ${cLat}°N, ${cLon}°E`;
 
     setWatchlistItems((prev) => {
       const sig = shapeSignature(activeShape);
@@ -816,7 +824,7 @@ export default function App() {
         lastCheckedAt: new Date().toISOString(),
       });
     });
-  }, [activeShape, unifiedRiskSummary, ndviResult, localizedHotspots.length]);
+  }, [activeShape, unifiedRiskSummary, ndviResult, localizedHotspots.length, lang]);
 
   const handleSelectWatchlistItem = useCallback(
     (item: WatchlistItem) => {
@@ -1130,7 +1138,7 @@ export default function App() {
         <div className="hidden md:flex items-center gap-2 shrink-0">
           <div
             role="group"
-            aria-label="Language"
+            aria-label={t.ariaLanguage}
             className="inline-flex items-center rounded border border-slate-300 bg-white overflow-hidden text-xs font-semibold shrink-0"
           >
             {(['en', 'ru', 'uz'] as Language[]).map((code, idx) => (
@@ -1236,7 +1244,7 @@ export default function App() {
         <div className="flex md:hidden items-center gap-1.5 shrink-0">
           <div
             role="group"
-            aria-label="Language"
+            aria-label={t.ariaLanguage}
             className="inline-flex items-center rounded-lg border border-slate-300 bg-white overflow-hidden text-[11px] font-bold h-9 shrink-0"
           >
             {(['en', 'ru', 'uz'] as Language[]).map((code, idx) => (
@@ -1259,7 +1267,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setIsMobileMenuOpen((v) => !v)}
-              aria-label="More options"
+              aria-label={t.ariaMoreOptions}
               aria-expanded={isMobileMenuOpen}
               className="w-10 h-10 inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 active:bg-slate-100"
             >

@@ -1,8 +1,9 @@
 import type { DrawnShape } from '../types/deforestation';
 import type { NdviAnalyzeResult } from '../types/ndvi';
 import type { LocalizedHotspot } from './hotspotClusters';
-import type { Language } from './i18n';
+import { getCauseHintLabel, getDiagnosisLabel, translations, type Language } from './i18n';
 import type { VegetationMode } from './mlModel2030';
+import { getTierLabel } from './risk2030Data';
 import type { RiskTier } from '../types/risk2030';
 
 export interface FieldBriefParams {
@@ -80,11 +81,11 @@ const LABELS: Record<
     seasonalNorm: '2021–2025 Seasonal Norm (IQR)',
     seasonalAnomaly: 'Anomaly vs. 2021–2025 Median',
     diagnosis: 'SWIR Moisture Diagnosis',
-    riskHeading: '2. 2025–2030 Loss Risk Ranking Summary',
-    overallTier: 'Overall Risk Level (Raw Score)',
-    meanScore: 'Mean Risk Score',
-    maxScore: 'Max Risk Score',
-    top10Share: 'Top-10% Priority Share',
+    riskHeading: '2. 2025–2030 Loss Risk Assessment (v2 Calibrated)',
+    overallTier: 'Overall Risk Level (Calibrated v2 Score)',
+    meanScore: 'Mean 5-yr Loss Probability (v2)',
+    maxScore: 'Max Score',
+    top10Share: 'Top-10% Priority Share (p90)',
     highElevShare: 'High + Elevated Share',
     priorMasked: 'Masked Hansen 2001–2024 Prior Loss Pixels',
     featuresMode: 'Covariate Pipeline',
@@ -94,7 +95,7 @@ const LABELS: Record<
     noHotspots: 'No concentrated High or Elevated hotspot clusters detected.',
     caveatHeading: 'Methodology & Interpretation Caveat',
     caveatBody:
-      'risk_score and Top-10% pixel coloring represent within-polygon relative inspection priority, NOT an absolute probability of deforestation or verified 2030 outcome. Overall Risk Level reflects raw model severity.',
+      'Live polygon scoring (v2) outputs isotonically calibrated 5-year vegetation loss probability (Brier 0.232 -> 0.068 on LORO-CV), while map pixel coloring & hotspot clusters highlight the relative top 10% (p90) inside this polygon. Static 1 km atlas scores use uncalibrated v1 within-region ranks. NDVI/NDMI loss covers clearing, drought, grazing, fire, or crop change; 2025–2030 scores are unverified until 2030 imagery exists.',
     columns: ['#', 'Lat, Lon', 'Area (ha)', 'Peak Score', 'Elev / Slope', 'Sett / Crop Dist', 'Primary Driver'],
   },
   ru: {
@@ -115,11 +116,11 @@ const LABELS: Record<
     seasonalNorm: 'Сезонная норма 2021–2025 (IQR)',
     seasonalAnomaly: 'Аномалия к медиане 2021–2025',
     diagnosis: 'Диагностика влаги SWIR',
-    riskHeading: '2. Сводка риска потери покрова (2025–2030)',
-    overallTier: 'Общий уровень риска (сырой скор)',
-    meanScore: 'Средний балл риска',
-    maxScore: 'Макс. балл риска',
-    top10Share: 'Доля топ-10% очагов',
+    riskHeading: '2. Оценка риска потери покрова 2025–2030 (модель v2)',
+    overallTier: 'Общий уровень риска (калиброванный скор v2)',
+    meanScore: 'Средняя 5-лет. вероятность потери (v2)',
+    maxScore: 'Макс. оценка',
+    top10Share: 'Доля топ-10% очагов (p90)',
     highElevShare: 'Доля Высокого + Повышенного риска',
     priorMasked: 'Исключено пикселей прошлых потерь Hansen (2001–2024)',
     featuresMode: 'Конвейер признаков',
@@ -129,7 +130,7 @@ const LABELS: Record<
     noHotspots: 'Концентрированных очагов Высокого или Повышенного риска не выявлено.',
     caveatHeading: 'Методологическое примечание',
     caveatBody:
-      'risk_score и заливка топ-10% на карте показывают относительный приоритет инспекции внутри полигона, а НЕ абсолютную вероятность вырубки к 2030 году. Общий уровень риска определяется по некалиброванному/сырому скору модели.',
+      'Живой анализ полигона (модель v2) даёт изотонически откалиброванную оценку 5-летней вероятности деградации (Brier 0.232 -> 0.068 на LORO-CV), при этом заливка на карте и очаги выделяют относительные топ-10% (p90) внутри полигона. Статический 1 км атлас 6 регионов использует некалиброванный v1-индекс ранжирования. Спад NDVI/NDMI отражает как рубки, так и засуху, выпас, пожары или смену культур; факт 2025–2030 не верифицирован до снимков 2030 года.',
     columns: ['#', 'Координаты', 'Площадь (га)', 'Пик риска', 'Высота / уклон', 'До жилья / пашни', 'Основной фактор'],
   },
   uz: {
@@ -150,11 +151,11 @@ const LABELS: Record<
     seasonalNorm: '2021–2025 mavsumiy me’yor (IQR)',
     seasonalAnomaly: '2021–2025 medianasiga nisbatan og‘ish',
     diagnosis: 'SWIR namlik tashxisi',
-    riskHeading: "2. 2025–2030 Yo'qotish Xavfi Xulosasi",
-    overallTier: 'Umumiy xavf darajasi (xom ball)',
-    meanScore: "O'rtacha xavf balli",
-    maxScore: 'Maksimal xavf balli',
-    top10Share: 'Top-10% ustuvor qism',
+    riskHeading: "2. 2025–2030 Yo'qotish Xavfi Bahosi (v2 kalibrlangan)",
+    overallTier: 'Umumiy xavf darajasi (kalibrlangan v2 ball)',
+    meanScore: "O'rtacha 5 yillik yo'qotish ehtimoli (v2)",
+    maxScore: 'Maksimal ball',
+    top10Share: 'Top-10% ustuvor qism (p90)',
     highElevShare: 'Yuqori + Oshgan xavf ulushi',
     priorMasked: "Ajratib tashlangan Hansen 2001–2024 eski yo'qotishlar",
     featuresMode: 'Belgilar konveyeri',
@@ -164,7 +165,7 @@ const LABELS: Record<
     noHotspots: "To'plangan Yuqori yoki Oshgan xavfli o'choqlar topilmadi.",
     caveatHeading: 'Metodologik eslatma',
     caveatBody:
-      "risk_score va xaritadagi Top-10% ranglari poligon ichidagi nisbiy ustuvorlikni ko'rsatadi — bu mutlaq yo'qotish ehtimolligi EMAS. Umumiy xavf darajasi modelning xom balliga asoslanadi.",
+      "Jonli poligon tahlili (v2) izotonik kalibrlangan 5 yillik o'simlik yo'qotish ehtimolini (Brier 0.232 -> 0.068 LORO-CV da) baholaydi, xaritadagi ranglar va o'choqlar esa poligon ichidagi nisbiy top-10% (p90) qismni ko'rsatadi. Statik 1 km 6 hududli atlas kalibrlanmagan v1 reytingdan foydalanadi. Yo'qotish kesish, qurg'oqchilik, yaylov, yong'in yoki ekin almashinuvini o'z ichiga oladi; 2030 tasvirlarigacha tasdiqlanmagan.",
     columns: ['#', 'Koordinata', 'Maydon (ga)', 'Pik ball', 'Balandlik / qiyalik', 'Aholi / ekin masofa', 'Asosiy omil'],
   },
 };
@@ -172,6 +173,7 @@ const LABELS: Record<
 export function buildFieldBriefMarkdown(params: FieldBriefParams): string {
   const { lang, activeShape, regionLabel, ndviResult, riskSummary, hotspots } = params;
   const L = LABELS[lang];
+  const t = translations[lang];
   const [minLon, minLat, maxLon, maxLat] = activeShape.bbox;
   const cLat = ((minLat + maxLat) / 2).toFixed(5);
   const cLon = ((minLon + maxLon) / 2).toFixed(5);
@@ -185,7 +187,7 @@ export function buildFieldBriefMarkdown(params: FieldBriefParams): string {
     `- **${L.generatedAt}**: ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC`,
     `- **${L.territory}**: ${regionLabel}`,
     `- **${L.centroid}**: ${cLat}°N, ${cLon}°E`,
-    `- **${L.area}**: ${activeShape.areaHa.toFixed(1)} ha (${(activeShape.areaHa / 100).toFixed(2)} km²)`,
+    `- **${L.area}**: ${activeShape.areaHa.toFixed(1)} ${t.haUnit} (${(activeShape.areaHa / 100).toFixed(2)} km²)`,
     `- **${L.vegMode}**: ${modeStr}`,
     `- **${L.protectedStatus}**: ${hasProtected ? L.protectedYes : L.protectedNo}`,
     '',
@@ -193,7 +195,7 @@ export function buildFieldBriefMarkdown(params: FieldBriefParams): string {
   ];
 
   if (ndviResult && ndviResult.status === 'ok') {
-    lines.push(`- **${L.meanNdvi}**: ${ndviResult.stats.mean.toFixed(3)} (median ${ndviResult.stats.median.toFixed(3)})`);
+    lines.push(`- **${L.meanNdvi}**: ${ndviResult.stats.mean.toFixed(3)} (${t.medianWord} ${ndviResult.stats.median.toFixed(3)})`);
     if (ndviResult.ndmiStats) {
       lines.push(`- **${L.meanNdmi}**: ${ndviResult.ndmiStats.mean.toFixed(3)}`);
     }
@@ -208,15 +210,17 @@ export function buildFieldBriefMarkdown(params: FieldBriefParams): string {
       }
     }
     if (ndviResult.droughtAnalysis) {
-      lines.push(`- **${L.diagnosis}**: ${ndviResult.droughtAnalysis.diagnosis}`);
+      lines.push(
+        `- **${L.diagnosis}**: ${getDiagnosisLabel(ndviResult.droughtAnalysis.diagnosis, lang)}`
+      );
     }
   } else {
-    lines.push('- N/A');
+    lines.push(`- ${t.naLabel}`);
   }
 
   lines.push('', `## ${L.riskHeading}`);
   if (riskSummary) {
-    lines.push(`- **${L.overallTier}**: ${riskSummary.overallTier}`);
+    lines.push(`- **${L.overallTier}**: ${getTierLabel(riskSummary.overallTier, lang)}`);
     lines.push(`- **${L.meanScore}**: ${riskSummary.meanRisk.toFixed(3)} (${L.maxScore}: ${riskSummary.maxRisk.toFixed(3)})`);
     lines.push(`- **${L.top10Share}**: ${riskSummary.highSharePct.toFixed(1)}%`);
     lines.push(`- **${L.highElevShare}**: ${riskSummary.highElevatedPct.toFixed(1)}%`);
@@ -227,7 +231,7 @@ export function buildFieldBriefMarkdown(params: FieldBriefParams): string {
       lines.push(`- **${L.priorMasked}**: ${riskSummary.priorLossPixels?.toLocaleString()}`);
     }
   } else {
-    lines.push('- N/A');
+    lines.push(`- ${t.naLabel}`);
   }
 
   lines.push('', `## ${L.hotspotsHeading}`);
@@ -237,18 +241,100 @@ export function buildFieldBriefMarkdown(params: FieldBriefParams): string {
     lines.push(`| ${L.columns.join(' | ')} |`);
     lines.push(`| ${L.columns.map(() => '---').join(' | ')} |`);
     for (const h of hotspots) {
-      const elevSlope = `${h.elevationM !== undefined ? `${Math.round(h.elevationM)}m` : '—'} / ${
+      const elevSlope = `${h.elevationM !== undefined ? `${Math.round(h.elevationM)} ${t.mUnit}` : '—'} / ${
         h.slopeDeg !== undefined ? `${Math.round(h.slopeDeg)}°` : '—'
       }`;
-      const dists = `${h.distSettlementM !== undefined ? `${Math.round(h.distSettlementM)}m` : '—'} / ${
-        h.distCroplandM !== undefined ? `${Math.round(h.distCroplandM)}m` : '—'
+      const dists = `${h.distSettlementM !== undefined ? `${Math.round(h.distSettlementM)} ${t.mUnit}` : '—'} / ${
+        h.distCroplandM !== undefined ? `${Math.round(h.distCroplandM)} ${t.mUnit}` : '—'
       }`;
       lines.push(
-        `| #${h.rank} | ${h.centerLat.toFixed(4)}°N, ${h.centerLon.toFixed(4)}°E | ${h.estimatedAreaHa.toFixed(2)} | ${h.peakRisk.toFixed(3)} | ${elevSlope} | ${dists} | ${h.causeHint} |`
+        `| #${h.rank} | ${h.centerLat.toFixed(4)}°N, ${h.centerLon.toFixed(4)}°E | ${h.estimatedAreaHa.toFixed(2)} | ${h.peakRisk.toFixed(3)} | ${elevSlope} | ${dists} | ${getCauseHintLabel(h.causeHint, lang)} |`
       );
     }
   }
 
   lines.push('', `> **${L.caveatHeading}**: ${L.caveatBody}`);
+  return lines.join('\n');
+}
+
+export function buildFieldBriefText(params: FieldBriefParams): string {
+  const { lang, activeShape, regionLabel, ndviResult, riskSummary, hotspots } = params;
+  const L = LABELS[lang];
+  const t = translations[lang];
+  const [minLon, minLat, maxLon, maxLat] = activeShape.bbox;
+  const cLat = ((minLat + maxLat) / 2).toFixed(5);
+  const cLon = ((minLon + maxLon) / 2).toFixed(5);
+  const hasProtected = hotspots.some((h) => h.protectedFlag === 1);
+  const modeStr =
+    riskSummary?.vegetationMode === 'arid_saxaul' ? L.aridMode : L.forestMode;
+
+  const lines: string[] = [
+    L.title.toUpperCase(),
+    '='.repeat(Math.min(72, L.title.length)),
+    `${L.generatedAt}: ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC`,
+    `${L.territory}: ${regionLabel}`,
+    `${L.centroid}: ${cLat}°N, ${cLon}°E`,
+    `${L.area}: ${activeShape.areaHa.toFixed(1)} ${t.haUnit} (${(activeShape.areaHa / 100).toFixed(2)} km²)`,
+    `${L.vegMode}: ${modeStr}`,
+    `${L.protectedStatus}: ${hasProtected ? L.protectedYes : L.protectedNo}`,
+    '',
+    L.vegHeading,
+    '-'.repeat(40),
+  ];
+
+  if (ndviResult && ndviResult.status === 'ok') {
+    lines.push(`${L.meanNdvi}: ${ndviResult.stats.mean.toFixed(3)} (${t.medianWord} ${ndviResult.stats.median.toFixed(3)})`);
+    if (ndviResult.ndmiStats) {
+      lines.push(`${L.meanNdmi}: ${ndviResult.ndmiStats.mean.toFixed(3)}`);
+    }
+    if (ndviResult.seasonalBaseline) {
+      const sb = ndviResult.seasonalBaseline;
+      lines.push(
+        `${L.seasonalNorm}: ${sb.ndvi.median.toFixed(3)} [${sb.ndvi.p25.toFixed(3)} – ${sb.ndvi.p75.toFixed(3)}] (${sb.yearsUsed.join(', ')})`
+      );
+      if (sb.ndviAnomalyVsNorm !== undefined) {
+        const sign = sb.ndviAnomalyVsNorm >= 0 ? '+' : '';
+        lines.push(`${L.seasonalAnomaly}: ${sign}${sb.ndviAnomalyVsNorm.toFixed(3)}`);
+      }
+    }
+    if (ndviResult.droughtAnalysis) {
+      lines.push(`${L.diagnosis}: ${getDiagnosisLabel(ndviResult.droughtAnalysis.diagnosis, lang)}`);
+    }
+  } else {
+    lines.push(t.naLabel);
+  }
+
+  lines.push('', L.riskHeading, '-'.repeat(40));
+  if (riskSummary) {
+    lines.push(`${L.overallTier}: ${getTierLabel(riskSummary.overallTier, lang)}`);
+    lines.push(`${L.meanScore}: ${riskSummary.meanRisk.toFixed(3)} (${L.maxScore}: ${riskSummary.maxRisk.toFixed(3)})`);
+    lines.push(`${L.top10Share}: ${riskSummary.highSharePct.toFixed(1)}%`);
+    lines.push(`${L.highElevShare}: ${riskSummary.highElevatedPct.toFixed(1)}%`);
+    lines.push(`${L.featuresMode}: ${riskSummary.hasFullCovariates ? L.fullFeatures : L.ndviOnlyFeatures}`);
+    if ((riskSummary.priorLossPixels ?? 0) > 0) {
+      lines.push(`${L.priorMasked}: ${riskSummary.priorLossPixels?.toLocaleString()}`);
+    }
+  } else {
+    lines.push(t.naLabel);
+  }
+
+  lines.push('', L.hotspotsHeading, '-'.repeat(40));
+  if (hotspots.length === 0) {
+    lines.push(L.noHotspots);
+  } else {
+    for (const h of hotspots) {
+      const elevSlope = `${h.elevationM !== undefined ? `${Math.round(h.elevationM)} ${t.mUnit}` : '—'} / ${
+        h.slopeDeg !== undefined ? `${Math.round(h.slopeDeg)}°` : '—'
+      }`;
+      const dists = `${h.distSettlementM !== undefined ? `${Math.round(h.distSettlementM)} ${t.mUnit}` : '—'} / ${
+        h.distCroplandM !== undefined ? `${Math.round(h.distCroplandM)} ${t.mUnit}` : '—'
+      }`;
+      lines.push(
+        `#${h.rank} | ${h.centerLat.toFixed(4)}°N, ${h.centerLon.toFixed(4)}°E | ${h.estimatedAreaHa.toFixed(2)} ${t.haUnit} | ${L.columns[3]}: ${h.peakRisk.toFixed(3)} | ${elevSlope} | ${dists} | ${getCauseHintLabel(h.causeHint, lang)}`
+      );
+    }
+  }
+
+  lines.push('', `${L.caveatHeading}: ${L.caveatBody}`);
   return lines.join('\n');
 }

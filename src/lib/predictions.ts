@@ -32,9 +32,28 @@ export function estimateAreaPixelsAt30m(areaHa: number): number {
   return Math.round((areaHa * 10_000) / (SCALE_M * SCALE_M));
 }
 
+export function formatNdviAreaLimitMessage(
+  areaKm2: number,
+  lang: 'en' | 'ru' | 'uz' = 'en'
+): string {
+  if (areaKm2 > MAX_AREA_KM2) {
+    if (lang === 'ru') {
+      return `Площадь слишком велика (${areaKm2.toFixed(1)} км² > лимита ${MAX_AREA_KM2} км² для проверки Sentinel-2 NDVI). Уменьшите участок.`;
+    }
+    if (lang === 'uz') {
+      return `Maydon juda katta (${areaKm2.toFixed(1)} km² > Sentinel-2 NDVI uchun ${MAX_AREA_KM2} km² limiti). Kichikroq shakl chizing.`;
+    }
+    return `Area too large (${areaKm2.toFixed(1)} km² > ${MAX_AREA_KM2} km² limit for Sentinel-2 NDVI check). Draw a smaller box or polygon.`;
+  }
+  if (lang === 'ru') return `Площадь ${areaKm2.toFixed(2)} км².`;
+  if (lang === 'uz') return `Maydon ${areaKm2.toFixed(2)} km².`;
+  return `Area ${areaKm2.toFixed(2)} km².`;
+}
+
 export function evaluateAreaGuardrail(
   areaHa: number,
-  bbox?: [number, number, number, number]
+  bbox?: [number, number, number, number],
+  lang: 'en' | 'ru' | 'uz' = 'en'
 ): GuardrailEvaluation {
   const areaKm2 = areaHa / 100;
   let estimatedPixels = estimateAreaPixelsAt30m(areaHa);
@@ -50,34 +69,58 @@ export function evaluateAreaGuardrail(
   }
 
   if (areaKm2 > MAX_AREA_KM2) {
+    const message =
+      lang === 'ru'
+        ? `Площадь слишком велика (${areaKm2.toFixed(1)} км² > лимита ${MAX_AREA_KM2} км²). Выделите меньший участок.`
+        : lang === 'uz'
+          ? `Maydon juda katta (${areaKm2.toFixed(1)} km² > ${MAX_AREA_KM2} km² chegarasi). Kichikroq shakl chizing.`
+          : `Area too large (${areaKm2.toFixed(1)} km² > ${MAX_AREA_KM2} km² limit). Draw a smaller box or polygon.`;
     return {
       state: 'blocked',
       areaKm2,
       estimatedPixels,
-      message: `Area too large (${areaKm2.toFixed(1)} km² > ${MAX_AREA_KM2} km² limit). Draw a smaller box or polygon.`,
+      message,
     };
   }
   if (estimatedPixels > MAX_PIXELS) {
+    const message =
+      lang === 'ru'
+        ? `Участок превышает лимит ${MAX_PIXELS.toLocaleString()} пикселей в масштабе 30 м (~${estimatedPixels.toLocaleString()} пикс.). Уменьшите область.`
+        : lang === 'uz'
+          ? `Hudud 30 m masshtabda ${MAX_PIXELS.toLocaleString()} piksel chegarasidan oshdi (~${estimatedPixels.toLocaleString()} piksel). Kichikroq hudud chizing.`
+          : `Area exceeds ${MAX_PIXELS.toLocaleString()} pixels at 30 m scale (~${estimatedPixels.toLocaleString()} pixels). Draw a smaller area.`;
     return {
       state: 'blocked',
       areaKm2,
       estimatedPixels,
-      message: `Area exceeds ${MAX_PIXELS.toLocaleString()} pixels at 30 m scale (~${estimatedPixels.toLocaleString()} pixels). Draw a smaller area.`,
+      message,
     };
   }
   if (areaKm2 > WARN_AREA_KM2) {
+    const message =
+      lang === 'ru'
+        ? `Крупный участок (${areaKm2.toFixed(1)} км² · ~${estimatedPixels.toLocaleString()} пикс. 30 м). Обработка в пределах лимита ${MAX_AREA_KM2} км².`
+        : lang === 'uz'
+          ? `Katta hudud (${areaKm2.toFixed(1)} km² · ~${estimatedPixels.toLocaleString()} piksel, 30 m). ${MAX_AREA_KM2} km² limiti doirasida ishlanmoqda.`
+          : `Large area (${areaKm2.toFixed(1)} km² · ~${estimatedPixels.toLocaleString()} pixels at 30 m). Processing within the ${MAX_AREA_KM2} km² limit.`;
     return {
       state: 'warning',
       areaKm2,
       estimatedPixels,
-      message: `Large area (${areaKm2.toFixed(1)} km² · ~${estimatedPixels.toLocaleString()} pixels at 30 m). Processing within the ${MAX_AREA_KM2} km² limit.`,
+      message,
     };
   }
+  const message =
+    lang === 'ru'
+      ? `Площадь ${areaKm2.toFixed(2)} км² (~${estimatedPixels.toLocaleString()} пикс. 30 м).`
+      : lang === 'uz'
+        ? `Maydon ${areaKm2.toFixed(2)} km² (~${estimatedPixels.toLocaleString()} piksel, 30 m).`
+        : `Area ${areaKm2.toFixed(2)} km² (~${estimatedPixels.toLocaleString()} pixels at 30 m).`;
   return {
     state: 'nominal',
     areaKm2,
     estimatedPixels,
-    message: `Area ${areaKm2.toFixed(2)} km² (~${estimatedPixels.toLocaleString()} pixels at 30 m).`,
+    message,
   };
 }
 

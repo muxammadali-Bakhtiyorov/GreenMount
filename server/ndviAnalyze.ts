@@ -136,22 +136,109 @@ interface StacFeature {
 const EARTH_RADIUS_M = 6378137;
 const DEG_TO_RAD = Math.PI / 180;
 export const NDVI_MAX_AREA_KM2 = 400;
+const MAX_POLYGON_VERTICES = 2000;
+const MAX_BBOX_SPAN_KM2 = NDVI_MAX_AREA_KM2 * 4;
+const MAX_DATE_SPAN_DAYS = 366;
+const STAC_API_URL = 'https://earth-search.aws.element84.com/v1/search';
+
+export class ValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ValidationError';
+  }
+}
+
+export function isValidationError(err: unknown): boolean {
+  if (err instanceof ValidationError) return true;
+  if (!(err instanceof Error)) return false;
+  const msg = err.message;
+  return (
+    msg.includes('Invalid') ||
+    msg.includes('exceeds') ||
+    msg.includes('positive area') ||
+    msg.includes('must be')
+  );
+}
+
+const ALLOWED_GEOTIFF_HOST_SUFFIXES = [
+  '.amazonaws.com',
+  '.element84.com',
+  '.r2.dev',
+  '.cloudfront.net',
+];
+
+function isPrivateOrLoopbackHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  if (
+    lower === 'localhost' ||
+    lower === '::1' ||
+    lower === '[::1]' ||
+    lower.endsWith('.local') ||
+    lower.endsWith('.internal')
+  ) {
+    return true;
+  }
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(lower);
+  if (ipv4Match) {
+    const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
+    if (
+      a === 10 ||
+      a === 127 ||
+      a === 0 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127)
+    ) {
+      return true;
+    }
+    return true; // Reject raw IPv4 addresses altogether for external GeoTIFF URLs
+  }
+  if (lower.includes(':')) {
+    return true; // Reject raw IPv6 literals
+  }
+  return false;
+}
+
+function assertSafeRemoteGeoTiffUrl(rawUrl: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new ValidationError('Invalid remote raster URL.');
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+    throw new ValidationError('Invalid remote raster URL protocol.');
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!host || isPrivateOrLoopbackHost(host)) {
+    throw new ValidationError('Untrusted raster host.');
+  }
+  const allowed = ALLOWED_GEOTIFF_HOST_SUFFIXES.some(
+    (suffix) => host === suffix.slice(1) || host.endsWith(suffix)
+  );
+  if (!allowed) {
+    throw new ValidationError('Untrusted raster host domain.');
+  }
+  return parsed.toString();
+}
 
 const tiffCache = new Map<string, Promise<GeoTIFF>>();
 const analyzeCache = new Map<string, NdviAnalyzeResponse>();
 
 function getTiff(url: string): Promise<GeoTIFF> {
-  let p = tiffCache.get(url);
+  const safeUrl = assertSafeRemoteGeoTiffUrl(url);
+  let p = tiffCache.get(safeUrl);
   if (!p) {
     if (tiffCache.size > 64) {
       const oldest = tiffCache.keys().next().value;
       if (oldest) tiffCache.delete(oldest);
     }
-    p = fromUrl(url).catch((err) => {
-      tiffCache.delete(url);
+    p = fromUrl(safeUrl).catch((err) => {
+      tiffCache.delete(safeUrl);
       throw err;
     });
-    tiffCache.set(url, p);
+    tiffCache.set(safeUrl, p);
   }
   return p;
 }
@@ -432,9 +519,10 @@ async function searchStacScenes(
   const thresholds = relaxedCap > cloudCap ? [cloudCap, relaxedCap] : [cloudCap];
 
   for (const threshold of thresholds) {
-    const resp = await fetch('https://earth-search.aws.element84.com/v1/search', {
+    const resp = await fetch(STAC_API_URL, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
+      signal: AbortSignal.timeout(15_000),
       body: JSON.stringify({
         collections: ['sentinel-2-l2a'],
         bbox,
@@ -447,9 +535,16 @@ async function searchStacScenes(
       throw new Error(`Sentinel-2 STAC search failed (${resp.status}).`);
     }
     const data = (await resp.json()) as { features?: StacFeature[] };
-    const candidates = (data.features ?? []).filter(
-      (f) => f.assets?.red?.href && f.assets?.nir?.href
-    );
+    const candidates = (data.features ?? []).filter((f) => {
+      if (!f.assets?.red?.href || !f.assets?.nir?.href) return false;
+      try {
+        assertSafeRemoteGeoTiffUrl(f.assets.red.href);
+        assertSafeRemoteGeoTiffUrl(f.assets.nir.href);
+        return true;
+      } catch {
+        return false;
+      }
+    });
     if (candidates.length === 0) continue;
 
     // Deduplicate by calendar day (prefer lowest cloud cover per day), then sort chronologically
@@ -643,38 +738,226 @@ function computeSlopePer30Days(points: Array<{ date: string; val: number }>): nu
   return den > 1e-6 ? num / den : 0;
 }
 
+function parseStrictIsoDate(raw: unknown, fieldName: string): { iso: string; ms: number } {
+  if (typeof raw !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    throw new ValidationError(`Invalid ${fieldName} parameter: expected YYYY-MM-DD.`);
+  }
+  const [y, m, d] = raw.split('-').map(Number);
+  if (y < 2015 || y > 2035) {
+    throw new ValidationError(`Invalid ${fieldName} year: must be between 2015 and 2035.`);
+  }
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (
+    dt.getUTCFullYear() !== y ||
+    dt.getUTCMonth() !== m - 1 ||
+    dt.getUTCDate() !== d
+  ) {
+    throw new ValidationError(`Invalid ${fieldName} calendar date.`);
+  }
+  return { iso: raw, ms: dt.getTime() };
+}
+
+function orientation(a: [number, number], b: [number, number], c: [number, number]): number {
+  const val = (b[1] - a[1]) * (c[0] - b[0]) - (b[0] - a[0]) * (c[1] - b[1]);
+  if (Math.abs(val) <= 1e-12) return 0;
+  return val > 0 ? 1 : 2;
+}
+
+function onSegment(p: [number, number], q: [number, number], r: [number, number]): boolean {
+  return (
+    q[0] <= Math.max(p[0], r[0]) + 1e-12 &&
+    q[0] >= Math.min(p[0], r[0]) - 1e-12 &&
+    q[1] <= Math.max(p[1], r[1]) + 1e-12 &&
+    q[1] >= Math.min(p[1], r[1]) - 1e-12
+  );
+}
+
+function segmentsIntersect(
+  p1: [number, number],
+  q1: [number, number],
+  p2: [number, number],
+  q2: [number, number]
+): boolean {
+  if (
+    Math.max(p1[0], q1[0]) < Math.min(p2[0], q2[0]) - 1e-12 ||
+    Math.max(p2[0], q2[0]) < Math.min(p1[0], q1[0]) - 1e-12 ||
+    Math.max(p1[1], q1[1]) < Math.min(p2[1], q2[1]) - 1e-12 ||
+    Math.max(p2[1], q2[1]) < Math.min(p1[1], q1[1]) - 1e-12
+  ) {
+    return false;
+  }
+  const o1 = orientation(p1, q1, p2);
+  const o2 = orientation(p1, q1, q2);
+  const o3 = orientation(p2, q2, p1);
+  const o4 = orientation(p2, q2, q1);
+  if (o1 !== o2 && o3 !== o4) return true;
+  if (o1 === 0 && onSegment(p1, p2, q1)) return true;
+  if (o2 === 0 && onSegment(p1, q2, q1)) return true;
+  if (o3 === 0 && onSegment(p2, p1, q2)) return true;
+  if (o4 === 0 && onSegment(p2, q1, q2)) return true;
+  return false;
+}
+
+function hasSelfIntersection(openRing: [number, number][]): boolean {
+  const n = openRing.length;
+  if (n < 4) return false;
+  for (let i = 0; i < n; i++) {
+    const a1 = openRing[i];
+    const a2 = openRing[(i + 1) % n];
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue;
+      const b1 = openRing[j];
+      const b2 = openRing[(j + 1) % n];
+      if (segmentsIntersect(a1, a2, b1, b2)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnalyzeResponse> {
-  const {
-    bbox,
-    polygon,
-    startDate = '2025-03-01',
-    endDate = '2025-04-30',
-    maxCloud = 20,
-    baselineYear = null,
-  } = input;
-
-  if (!Array.isArray(bbox) || bbox.length !== 4 || !bbox.every(Number.isFinite)) {
-    throw new Error('Invalid bbox parameter.');
+  if (!input || typeof input !== 'object') {
+    throw new ValidationError('Invalid request payload.');
   }
+
+  const rawBbox = input.bbox;
+  const rawPolygon = input.polygon;
+  const rawStartDate = input.startDate ?? '2025-03-01';
+  const rawEndDate = input.endDate ?? '2025-04-30';
+  const rawMaxCloud = input.maxCloud ?? 20;
+  const rawBaselineYear = input.baselineYear ?? null;
+
+  const { iso: startDate, ms: startMs } = parseStrictIsoDate(rawStartDate, 'startDate');
+  const { iso: endDate, ms: endMs } = parseStrictIsoDate(rawEndDate, 'endDate');
+  if (endMs < startMs) {
+    throw new ValidationError('Invalid date range: endDate must be on or after startDate.');
+  }
+  if (endMs - startMs > MAX_DATE_SPAN_DAYS * 86_400_000) {
+    throw new ValidationError(`Invalid date range: window exceeds ${MAX_DATE_SPAN_DAYS} days.`);
+  }
+
+  if (typeof rawMaxCloud !== 'number' || !Number.isFinite(rawMaxCloud) || rawMaxCloud < 0 || rawMaxCloud > 100) {
+    throw new ValidationError('Invalid maxCloud parameter: must be between 0 and 100.');
+  }
+  const maxCloud = rawMaxCloud;
+
+  let baselineYear: number | null = null;
+  if (rawBaselineYear !== null && rawBaselineYear !== undefined) {
+    const maxYear = new Date().getUTCFullYear();
+    if (
+      typeof rawBaselineYear !== 'number' ||
+      !Number.isInteger(rawBaselineYear) ||
+      rawBaselineYear < 2015 ||
+      rawBaselineYear > maxYear
+    ) {
+      throw new ValidationError(`Invalid baselineYear parameter: must be an integer between 2015 and ${maxYear}.`);
+    }
+    baselineYear = rawBaselineYear;
+  }
+
+  if (!Array.isArray(rawBbox) || rawBbox.length !== 4 || !rawBbox.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+    throw new ValidationError('Invalid bbox parameter.');
+  }
+  const [reqMinLon, reqMinLat, reqMaxLon, reqMaxLat] = rawBbox;
+  if (
+    reqMinLon < -180 ||
+    reqMaxLon > 180 ||
+    reqMinLat < -85 ||
+    reqMaxLat > 85 ||
+    reqMaxLon <= reqMinLon ||
+    reqMaxLat <= reqMinLat
+  ) {
+    throw new ValidationError('Invalid bbox bounds: coordinates must be valid WGS84 with positive area.');
+  }
+
+  const reqBboxAreaKm2 =
+    computeGeodesicAreaHa([
+      [reqMinLon, reqMinLat],
+      [reqMinLon, reqMaxLat],
+      [reqMaxLon, reqMaxLat],
+      [reqMaxLon, reqMinLat],
+    ]) / 100;
+  if (reqBboxAreaKm2 > MAX_BBOX_SPAN_KM2) {
+    throw new ValidationError(
+      `Bounding box (${reqBboxAreaKm2.toFixed(1)} km²) exceeds maximum permitted span.`
+    );
+  }
+
+  let ring: [number, number][];
+  let bbox: [number, number, number, number] = [reqMinLon, reqMinLat, reqMaxLon, reqMaxLat];
+
+  if (rawPolygon !== undefined) {
+    if (!Array.isArray(rawPolygon) || rawPolygon.length < 3 || rawPolygon.length > MAX_POLYGON_VERTICES) {
+      throw new ValidationError(
+        `Invalid polygon parameter: must have between 3 and ${MAX_POLYGON_VERTICES} vertices.`
+      );
+    }
+    const cleanRing: [number, number][] = [];
+    for (const pt of rawPolygon) {
+      if (
+        !Array.isArray(pt) ||
+        pt.length !== 2 ||
+        typeof pt[0] !== 'number' ||
+        typeof pt[1] !== 'number' ||
+        !Number.isFinite(pt[0]) ||
+        !Number.isFinite(pt[1]) ||
+        pt[0] < -180 ||
+        pt[0] > 180 ||
+        pt[1] < -85 ||
+        pt[1] > 85
+      ) {
+        throw new ValidationError('Invalid polygon vertex coordinates.');
+      }
+      cleanRing.push([pt[0], pt[1]]);
+    }
+    const first = cleanRing[0];
+    const last = cleanRing[cleanRing.length - 1];
+    if (
+      cleanRing.length > 3 &&
+      Math.abs(first[0] - last[0]) <= 1e-9 &&
+      Math.abs(first[1] - last[1]) <= 1e-9
+    ) {
+      cleanRing.pop();
+    }
+    if (cleanRing.length < 3) {
+      throw new ValidationError('Polygon must contain at least 3 distinct vertices.');
+    }
+    if (hasSelfIntersection(cleanRing)) {
+      throw new ValidationError('Invalid polygon geometry: self-intersecting edges are not allowed.');
+    }
+    ring = cleanRing;
+    let pMinLon = Infinity;
+    let pMinLat = Infinity;
+    let pMaxLon = -Infinity;
+    let pMaxLat = -Infinity;
+    for (const [lon, lat] of ring) {
+      if (lon < pMinLon) pMinLon = lon;
+      if (lon > pMaxLon) pMaxLon = lon;
+      if (lat < pMinLat) pMinLat = lat;
+      if (lat > pMaxLat) pMaxLat = lat;
+    }
+    if (pMaxLon <= pMinLon || pMaxLat <= pMinLat) {
+      throw new ValidationError('Polygon must have positive area.');
+    }
+    bbox = [pMinLon, pMinLat, pMaxLon, pMaxLat];
+  } else {
+    ring = [
+      [reqMinLon, reqMinLat],
+      [reqMinLon, reqMaxLat],
+      [reqMaxLon, reqMaxLat],
+      [reqMaxLon, reqMinLat],
+    ];
+  }
+
   const [minLon, minLat, maxLon, maxLat] = bbox;
-  if (maxLon <= minLon || maxLat <= minLat) {
-    throw new Error('Bounding box must have positive area.');
-  }
-
-  const ring: [number, number][] =
-    Array.isArray(polygon) && polygon.length >= 3
-      ? polygon
-      : [
-          [minLon, minLat],
-          [minLon, maxLat],
-          [maxLon, maxLat],
-          [maxLon, minLat],
-        ];
-
   const areaHa = computeGeodesicAreaHa(ring);
   const areaKm2 = areaHa / 100;
+  if (!Number.isFinite(areaKm2) || areaKm2 <= 0) {
+    throw new ValidationError('Polygon must have positive area.');
+  }
   if (areaKm2 > NDVI_MAX_AREA_KM2) {
-    throw new Error(
+    throw new ValidationError(
       `Drawn area (${areaKm2.toFixed(1)} km²) exceeds the ${NDVI_MAX_AREA_KM2} km² live NDVI limit. Draw a smaller region.`
     );
   }
@@ -823,6 +1106,8 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
   let ndmiSumAll = 0;
   let vegPixelCount = 0;
   let stressedVegCount = 0;
+  let aridVegPixelCount = 0;
+  let aridStressedVegCount = 0;
   let min = Infinity;
   let max = -Infinity;
 
@@ -854,6 +1139,10 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
       if (med >= 0.45) {
         vegPixelCount++;
         if (medM < 0.0) stressedVegCount++;
+      }
+      if (med >= 0.12) {
+        aridVegPixelCount++;
+        if (medM < 0.0) aridStressedVegCount++;
       }
     }
 
@@ -931,7 +1220,11 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
   const hasNdmi = validNdmiValues.length > 0;
   const meanNdmiVal = hasNdmi ? ndmiSumAll / validNdmiValues.length : 0;
   const medianNdmiVal = hasNdmi ? medianOf([...validNdmiValues]) : 0;
-  const stressedVegPct = vegPixelCount > 0 ? (stressedVegCount / vegPixelCount) * 100 : 0;
+  const isAridRegime = mean >= 0.12 && mean < 0.45;
+  const activeVegPixelCount = isAridRegime ? aridVegPixelCount : vegPixelCount;
+  const activeStressedVegCount = isAridRegime ? aridStressedVegCount : stressedVegCount;
+  const stressedVegPct =
+    activeVegPixelCount > 0 ? (activeStressedVegCount / activeVegPixelCount) * 100 : 0;
 
   const ndviSlopePer30d = computeSlopePer30Days(
     timeSeries.map((pt) => ({ date: pt.date, val: pt.meanNdvi }))
@@ -1056,12 +1349,12 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
     ) {
       diagnosis = mean < 0.35 ? 'canopy_loss_alert' : 'drought_warning';
     } else if (
-      (mean >= 0.45 && meanNdmiVal < -0.05 && stressedVegPct >= 50) ||
+      (mean >= 0.12 && meanNdmiVal < -0.05 && stressedVegPct >= 50) ||
       (ndmiNormDiff !== undefined && ndmiNormDiff <= -0.08 && meanNdmiVal < 0.0)
     ) {
       diagnosis = 'drought_warning';
     } else if (
-      (mean >= 0.45 && (meanNdmiVal < 0.03 || stressedVegPct >= 25 || ndmiSlopePer30d <= -0.06)) ||
+      (mean >= 0.12 && (meanNdmiVal < 0.03 || stressedVegPct >= 25 || ndmiSlopePer30d <= -0.06)) ||
       (seasonalNormDiff !== undefined && seasonalNormDiff <= -0.05 && meanNdmiVal < 0.04)
     ) {
       diagnosis = 'moisture_stress';
@@ -1146,9 +1439,12 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
 export async function generateNdviGeoTiff(
   input: NdviAnalyzeInput & { format: 'ndvi' | 's2' | 'diff' }
 ): Promise<{ buffer: Buffer; filename: string }> {
+  if (input.format !== 'ndvi' && input.format !== 's2' && input.format !== 'diff') {
+    throw new ValidationError('Invalid format parameter: must be ndvi, s2, or diff.');
+  }
   const analysis = await runNdviAnalyze(input);
   if (analysis.status !== 'ok') {
-    throw new Error(analysis.message || 'No valid Sentinel-2 pixels to export.');
+    throw new ValidationError(analysis.message || 'No valid Sentinel-2 pixels to export.');
   }
 
   const { width, height, bbox, ndvi, diff } = analysis.raster;
@@ -1172,12 +1468,13 @@ export async function generateNdviGeoTiff(
       ModelTiepoint: [0, 0, 0, minLon, maxLat, 0],
       GeographicTypeGeoKey: 4326,
     });
+    const rawName =
+      input.format === 'diff'
+        ? `ndvi_change_${analysis.meta.startDate}_${analysis.meta.endDate}.tif`
+        : `ndvi_${analysis.meta.startDate}_${analysis.meta.endDate}.tif`;
     return {
       buffer: Buffer.from(ab),
-      filename:
-        input.format === 'diff'
-          ? `ndvi_change_${analysis.meta.startDate}_${analysis.meta.endDate}.tif`
-          : `ndvi_${analysis.meta.startDate}_${analysis.meta.endDate}.tif`,
+      filename: rawName.replace(/[^a-zA-Z0-9._-]/g, '_'),
     };
   }
 
@@ -1253,8 +1550,9 @@ export async function generateNdviGeoTiff(
     GeographicTypeGeoKey: 4326,
   });
 
+  const rawName = `sentinel2_6band_${analysis.meta.startDate}_${analysis.meta.endDate}.tif`;
   return {
     buffer: Buffer.from(ab),
-    filename: `sentinel2_6band_${analysis.meta.startDate}_${analysis.meta.endDate}.tif`,
+    filename: rawName.replace(/[^a-zA-Z0-9._-]/g, '_'),
   };
 }

@@ -269,32 +269,126 @@ export function extractHotspotsFromClientMl(
   }
 
   // Merge clusters closer than 180 m so scattered 10–30m speckles become clean field stops
-  const merged: LocalizedHotspot[] = [];
+  interface MergeAccum {
+    hotspot: LocalizedHotspot;
+    elevSum: number;
+    elevWeight: number;
+    slopeSum: number;
+    slopeWeight: number;
+    dsSum: number;
+    dsWeight: number;
+    dcSum: number;
+    dcWeight: number;
+    ndviSum: number;
+    ndviWeight: number;
+    ndmiSum: number;
+    ndmiWeight: number;
+  }
+
+  const accums: MergeAccum[] = [];
   clusters.sort((a, b) => b.pixelCount * b.peakRisk - a.pixelCount * a.peakRisk);
 
   for (const c of clusters) {
-    const existing = merged.find(
-      (m) => haversineDistanceKm(m.centerLat, m.centerLon, c.centerLat, c.centerLon) < 0.18
+    const match = accums.find(
+      (a) =>
+        haversineDistanceKm(a.hotspot.centerLat, a.hotspot.centerLon, c.centerLat, c.centerLon) <
+        0.18
     );
-    if (!existing) {
-      merged.push({ ...c });
+    if (!match) {
+      const w = Math.max(1, c.pixelCount);
+      accums.push({
+        hotspot: { ...c },
+        elevSum: c.elevationM !== undefined ? c.elevationM * w : 0,
+        elevWeight: c.elevationM !== undefined ? w : 0,
+        slopeSum: c.slopeDeg !== undefined ? c.slopeDeg * w : 0,
+        slopeWeight: c.slopeDeg !== undefined ? w : 0,
+        dsSum: c.distSettlementM !== undefined ? c.distSettlementM * w : 0,
+        dsWeight: c.distSettlementM !== undefined ? w : 0,
+        dcSum: c.distCroplandM !== undefined ? c.distCroplandM * w : 0,
+        dcWeight: c.distCroplandM !== undefined ? w : 0,
+        ndviSum: c.meanNdvi * w,
+        ndviWeight: w,
+        ndmiSum: c.meanNdmi !== undefined ? c.meanNdmi * w : 0,
+        ndmiWeight: c.meanNdmi !== undefined ? w : 0,
+      });
     } else {
+      const existing = match.hotspot;
+      const wOld = Math.max(1, existing.pixelCount);
+      const wNew = Math.max(1, c.pixelCount);
       const totalPx = existing.pixelCount + c.pixelCount;
+
       existing.centerLat = Number(
-        ((existing.centerLat * existing.pixelCount + c.centerLat * c.pixelCount) / totalPx).toFixed(5)
+        ((existing.centerLat * wOld + c.centerLat * wNew) / (wOld + wNew)).toFixed(5)
       );
       existing.centerLon = Number(
-        ((existing.centerLon * existing.pixelCount + c.centerLon * c.pixelCount) / totalPx).toFixed(5)
+        ((existing.centerLon * wOld + c.centerLon * wNew) / (wOld + wNew)).toFixed(5)
       );
       existing.meanRisk = Number(
-        ((existing.meanRisk * existing.pixelCount + c.meanRisk * c.pixelCount) / totalPx).toFixed(4)
+        ((existing.meanRisk * wOld + c.meanRisk * wNew) / (wOld + wNew)).toFixed(4)
       );
       existing.peakRisk = Math.max(existing.peakRisk, c.peakRisk);
       existing.estimatedAreaHa = Number((existing.estimatedAreaHa + c.estimatedAreaHa).toFixed(2));
       existing.pixelCount = totalPx;
       if (c.dominantTier === 'High') existing.dominantTier = 'High';
+
+      if (c.elevationM !== undefined) {
+        match.elevSum += c.elevationM * wNew;
+        match.elevWeight += wNew;
+      }
+      if (match.elevWeight > 0) {
+        existing.elevationM = Math.round(match.elevSum / match.elevWeight);
+      }
+
+      if (c.slopeDeg !== undefined) {
+        match.slopeSum += c.slopeDeg * wNew;
+        match.slopeWeight += wNew;
+      }
+      if (match.slopeWeight > 0) {
+        existing.slopeDeg = Math.round(match.slopeSum / match.slopeWeight);
+      }
+
+      if (c.distSettlementM !== undefined) {
+        match.dsSum += c.distSettlementM * wNew;
+        match.dsWeight += wNew;
+      }
+      if (match.dsWeight > 0) {
+        existing.distSettlementM = Math.round(match.dsSum / match.dsWeight);
+      }
+
+      if (c.distCroplandM !== undefined) {
+        match.dcSum += c.distCroplandM * wNew;
+        match.dcWeight += wNew;
+      }
+      if (match.dcWeight > 0) {
+        existing.distCroplandM = Math.round(match.dcSum / match.dcWeight);
+      }
+
+      match.ndviSum += c.meanNdvi * wNew;
+      match.ndviWeight += wNew;
+      existing.meanNdvi = Number((match.ndviSum / match.ndviWeight).toFixed(3));
+
+      if (c.meanNdmi !== undefined) {
+        match.ndmiSum += c.meanNdmi * wNew;
+        match.ndmiWeight += wNew;
+      }
+      if (match.ndmiWeight > 0) {
+        existing.meanNdmi = Number((match.ndmiSum / match.ndmiWeight).toFixed(3));
+      }
+
+      if (existing.protectedFlag !== undefined || c.protectedFlag !== undefined) {
+        existing.protectedFlag = Math.max(existing.protectedFlag ?? 0, c.protectedFlag ?? 0);
+      }
+
+      existing.causeHint = inferCauseHint({
+        protectedFlag: existing.protectedFlag,
+        distSettlementM: existing.distSettlementM,
+        distCroplandM: existing.distCroplandM,
+        meanNdmi: existing.meanNdmi,
+      });
     }
   }
+
+  const merged: LocalizedHotspot[] = accums.map((a) => a.hotspot);
 
   merged.sort((a, b) => {
     if (a.dominantTier !== b.dominantTier) return a.dominantTier === 'High' ? -1 : 1;

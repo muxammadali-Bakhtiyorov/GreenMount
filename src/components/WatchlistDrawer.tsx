@@ -9,7 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { translations, type Language } from '../lib/i18n';
-import { TIER_COLORS } from '../lib/risk2030Data';
+import { getTierLabel, TIER_COLORS } from '../lib/risk2030Data';
 import type { WatchlistItem, WatchlistStatus } from '../lib/watchlist';
 
 interface WatchlistDrawerProps {
@@ -108,7 +108,7 @@ export const WatchlistDrawer: React.FC<WatchlistDrawerProps> = ({
                       <span className="truncate max-w-[200px]">{item.regionLabel}</span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono tabular-nums">
-                        {item.shape.areaHa.toFixed(1)} ha
+                        {item.shape.areaHa.toFixed(1)} {t.haUnit}
                       </span>
                     </div>
                   </div>
@@ -118,7 +118,7 @@ export const WatchlistDrawer: React.FC<WatchlistDrawerProps> = ({
                       className="text-xs font-bold shrink-0 whitespace-nowrap"
                       style={{ color: TIER_COLORS[item.overallTier] }}
                     >
-                      {item.overallTier} {t.riskWordSuffix}
+                      {getTierLabel(item.overallTier, lang)} {t.riskWordSuffix}
                     </span>
                   )}
                 </div>
@@ -131,7 +131,7 @@ export const WatchlistDrawer: React.FC<WatchlistDrawerProps> = ({
                     </div>
                   </div>
                   <div>
-                    <div className="font-sans text-[10px] text-slate-500">NDMI (SWIR)</div>
+                    <div className="font-sans text-[10px] text-slate-500">{t.meanNdmiLabel}</div>
                     <div className="font-semibold text-sky-800">
                       {item.meanNdmi !== undefined ? item.meanNdmi.toFixed(2) : '—'}
                     </div>

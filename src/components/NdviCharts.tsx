@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { translations, type Language } from '../lib/i18n';
+import { getNdviClassLabel, translations, type Language } from '../lib/i18n';
 import type { NdviTimePoint, NdviVegClassStat, SeasonalBaselineStats } from '../types/ndvi';
 
 interface NdviClassBarChartProps {
@@ -70,10 +70,13 @@ export const NdviClassBarChart: React.FC<NdviClassBarChartProps> = ({
           const barH = Math.max(1.5, (cls.areaHa / maxHa) * plotH);
           const x = padLeft + idx * barStep + (barStep - barW) / 2;
           const y = padTop + plotH - barH;
+          const fullLabel = getNdviClassLabel(cls.id, lang);
+          const axisRaw = fullLabel.split('/')[0].trim();
+          const axisLabel = axisRaw.length > 10 ? `${axisRaw.slice(0, 9)}…` : axisRaw;
           return (
             <g key={cls.id}>
               <title>
-                {`${cls.label} (${cls.range}): ${cls.areaHa.toFixed(2)} ha (${cls.pct.toFixed(1)}%)`}
+                {`${fullLabel} (${cls.range}): ${cls.areaHa.toFixed(2)} ${t.haUnit} (${cls.pct.toFixed(1)}%)`}
               </title>
               <rect
                 x={x}
@@ -97,10 +100,10 @@ export const NdviClassBarChart: React.FC<NdviClassBarChartProps> = ({
                 x={x + barW / 2}
                 y={padTop + plotH + 12}
                 textAnchor="middle"
-                fontSize={8.5}
+                fontSize={8}
                 fill="#475569"
               >
-                {cls.label.split(' ')[0]}
+                {axisLabel}
               </text>
               <text
                 x={x + barW / 2}

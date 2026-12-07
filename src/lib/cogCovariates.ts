@@ -50,7 +50,14 @@ async function hasOptionalHansenBandInManifest(baseUrl: string): Promise<boolean
       const manifestUrl = getCogManifestUrl(baseUrl);
       if (!manifestUrl) return false;
       try {
-        const res = await fetch(manifestUrl, { method: 'GET' });
+        const timeoutSignal =
+          typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+            ? AbortSignal.timeout(10_000)
+            : undefined;
+        const res = await fetch(manifestUrl, {
+          method: 'GET',
+          ...(timeoutSignal ? { signal: timeoutSignal } : {}),
+        });
         if (!res.ok) return false;
         const json = (await res.json()) as {
           bands?: Record<string, unknown>;

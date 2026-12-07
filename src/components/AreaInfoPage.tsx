@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import L from 'leaflet';
 import {
   AlertTriangle,
@@ -13,14 +14,24 @@ import {
   Printer,
 } from 'lucide-react';
 import type { CogFallbackReason } from '../lib/cogCovariates';
-import { buildFieldBriefMarkdown } from '../lib/fieldBrief';
+import {
+  buildFieldBriefMarkdown,
+  buildFieldBriefText,
+  type FieldBriefParams,
+} from '../lib/fieldBrief';
 import type { LocalizedHotspot } from '../lib/hotspotClusters';
-import { translations, type Language } from '../lib/i18n';
+import {
+  getCauseHintLabel,
+  getNdviClassLabel,
+  translations,
+  type Language,
+} from '../lib/i18n';
 import { determineVegetationMode, type ClientMlRiskResult } from '../lib/mlModel2030';
 import { triggerDownload } from '../lib/predictions';
 import {
   getRegionEcosystem,
   getRegionLabel,
+  getTierLabel,
   REGION_META,
   REGION_ORDER,
   serializeGrid1KmToCsv,
@@ -129,6 +140,29 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
   const regionMapRef = useRef<L.Map | null>(null);
   const regionDetailRef = useRef<HTMLElement | null>(null);
   const [copiedGeoJson, setCopiedGeoJson] = useState(false);
+  const [printTarget, setPrintTarget] = useState<'shape' | 'region'>(() =>
+    activeShape ? 'shape' : 'region'
+  );
+
+  useEffect(() => {
+    if (!activeShape) {
+      setPrintTarget('region');
+    }
+  }, [activeShape]);
+
+  const handlePrintRegion = () => {
+    flushSync(() => {
+      setPrintTarget('region');
+    });
+    window.print();
+  };
+
+  const handlePrintShape = () => {
+    flushSync(() => {
+      setPrintTarget('shape');
+    });
+    window.print();
+  };
 
   const selectedSummary = useMemo(
     () => regionSummaries.find((s) => s.region === reportRegion) ?? null,
@@ -324,7 +358,7 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
 
   return (
     <main className="flex-1 max-w-[1240px] w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
-      <div className={activeShape ? 'no-print space-y-6' : 'space-y-6'}>
+      <div className="no-print space-y-6">
       {/* Page Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200">
         <div className="space-y-1">
@@ -394,14 +428,22 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
               {regionMeta.isHeldOutValidation && (
                 <span className="text-emerald-800 font-semibold">
                   {' '}
-                  · Held-out validation region (PR-AUC {VALIDATION_METRICS.prAuc} vs{' '}
-                  {VALIDATION_METRICS.prBaseline} baseline · ROC-AUC {VALIDATION_METRICS.rocAuc})
+                  · {t.heldOutValidationTag} (PR-AUC {VALIDATION_METRICS.prAuc} /{' '}
+                  {VALIDATION_METRICS.prBaseline} {t.baselineWord} · ROC-AUC {VALIDATION_METRICS.rocAuc})
                 </span>
               )}
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handlePrintRegion}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              {t.printRegionReportBtn}
+            </button>
             <button
               type="button"
               onClick={() => onFocusRegionOnMap(reportRegion)}
@@ -502,10 +544,10 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
               <table className="w-full text-xs border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 text-left text-slate-500">
-                    <th className="py-1.5 font-medium">1 km Cell Tier</th>
-                    <th className="py-1.5 font-medium text-right font-mono">Cells</th>
-                    <th className="py-1.5 font-medium text-right font-mono">Share</th>
-                    <th className="py-1.5 font-medium pl-4">Field Check Priority</th>
+                    <th className="py-1.5 font-medium">{t.colTier1km}</th>
+                    <th className="py-1.5 font-medium text-right font-mono">{t.colCells}</th>
+                    <th className="py-1.5 font-medium text-right font-mono">{t.colShare}</th>
+                    <th className="py-1.5 font-medium pl-4">{t.colFieldPriority}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -514,12 +556,12 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                     const share = (count / regionBreakdown.totalCells) * 100;
                     const note =
                       tier === 'High'
-                        ? 'Priority 1 — concentrated top-10% pixel share'
+                        ? t.priority1Note
                         : tier === 'Elevated'
-                          ? 'Priority 2 — elevated within-region score'
+                          ? t.priority2Note
                           : tier === 'Medium'
-                            ? 'Routine monitoring'
-                            : 'Lower relative risk within region';
+                            ? t.priorityRoutineNote
+                            : t.priorityLowNote;
                     return (
                       <tr key={tier}>
                         <td className="py-1.5 font-semibold flex items-center gap-2 text-slate-900">
@@ -527,7 +569,7 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                             className="w-2.5 h-2.5 rounded-xs shrink-0"
                             style={{ backgroundColor: TIER_COLORS[tier] }}
                           />
-                          {tier}
+                          {getTierLabel(tier, lang)}
                         </td>
                         <td className="py-1.5 text-right font-mono tabular-nums font-semibold text-slate-900">
                           {count.toLocaleString()}
@@ -554,23 +596,23 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
           <div className="pt-2 border-t border-slate-200 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <h3 className="font-bold text-slate-900">
-                Top 20 Highest-Ranked ~1 km Cells in {regionLabel}
+                {t.topCellsHeading}: {regionLabel}
               </h3>
               <span className="text-slate-500">
-                Ranked by mean_risk within {regionLabel} (NOT a probability)
+                {t.rankedWithinRegionNote} ({regionLabel})
               </span>
             </div>
             <div className="overflow-x-auto max-h-[280px]">
               <table className="w-full text-xs text-left border-collapse">
                 <thead className="sticky top-0 bg-white border-b border-slate-200 font-mono text-[11px] text-slate-600">
                   <tr>
-                    <th className="py-1.5 px-2.5 text-right">cell_lon</th>
-                    <th className="py-1.5 px-2.5 text-right">cell_lat</th>
-                    <th className="py-1.5 px-2.5 text-right">pixels</th>
-                    <th className="py-1.5 px-2.5 text-right">mean_risk</th>
-                    <th className="py-1.5 px-2.5 text-right">max_risk</th>
-                    <th className="py-1.5 px-2.5 text-right">high_share</th>
-                    <th className="py-1.5 px-2.5 text-left">cell_tier</th>
+                    <th className="py-1.5 px-2.5 text-right font-sans">{t.colCellLon}</th>
+                    <th className="py-1.5 px-2.5 text-right font-sans">{t.colCellLat}</th>
+                    <th className="py-1.5 px-2.5 text-right font-sans">{t.colCellPixels}</th>
+                    <th className="py-1.5 px-2.5 text-right font-sans">{t.colCellMeanRisk}</th>
+                    <th className="py-1.5 px-2.5 text-right font-sans">{t.colCellMaxRisk}</th>
+                    <th className="py-1.5 px-2.5 text-right font-sans">{t.colCellHighShare}</th>
+                    <th className="py-1.5 px-2.5 text-left font-sans">{t.colCellTier}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
@@ -598,7 +640,7 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                         className="py-1.5 px-2.5 text-left font-sans font-semibold"
                         style={{ color: TIER_COLORS[c.cell_tier] }}
                       >
-                        {c.cell_tier}
+                        {getTierLabel(c.cell_tier, lang)}
                       </td>
                     </tr>
                   ))}
@@ -610,7 +652,7 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
 
         <div className="p-3 rounded bg-slate-50 border border-slate-200 text-[11px] text-slate-600 leading-relaxed space-y-1.5">
           <div>
-            <strong>Methodology & Caveats:</strong> &ldquo;Loss&rdquo; means an NDVI drop of ≥ 0.20 (covering drought, grazing, fire, crop change, and felling). Live ROI scoring uses <code>{VALIDATION_METRICS.phase4ModelVersion}</code> (7-region LORO-CV ROC-AUC {VALIDATION_METRICS.phase4MacroRocAuc}, PR-AUC {VALIDATION_METRICS.phase4MacroPrAuc}, Top-10% Lift {VALIDATION_METRICS.phase4MacroTop10Lift}×, Brier {VALIDATION_METRICS.phase4BrierIsotonic}); the static 1 km atlas uses <code>v1</code> validated on held-out <code>baysun</code> (PR-AUC 0.451 vs 0.067 baseline, ROC-AUC 0.882). 2025→2030 scores are unverified until 2030 imagery exists.
+            <strong>{t.methodologyCaveatsHeading}:</strong> {t.methodologyBannerBody}
           </div>
           <div className="text-slate-700">
             <strong>{t.activeModelStatusTitle}:</strong> {t.activeModelStatusBody}
@@ -633,61 +675,80 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>
-                  {geoSummary.areaHa.toFixed(2)} ha ({geoSummary.areaKm2.toFixed(3)} km²)
+                  {geoSummary.areaHa.toFixed(2)} {t.haUnit} ({geoSummary.areaKm2.toFixed(3)} km²)
                 </span>
                 <span aria-hidden="true">·</span>
-                <span className="capitalize">{activeShape.kind}</span>
+                <span>{activeShape.kind === 'box' ? t.shapeKindBox : t.shapeKindPolygon}</span>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => window.print()}
+                onClick={handlePrintShape}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-50"
               >
                 <Printer className="w-3.5 h-3.5" />
                 {t.printReportBtn}
               </button>
-              {clientMlResult && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const overlapNames =
-                      shapeAnalysis && shapeAnalysis.regions.length > 0
-                        ? shapeAnalysis.regions.map((r) => getRegionLabel(r, lang)).join(', ')
-                        : ndviResult?.meta.regionLabel || t.selectedArea;
-                    const md = buildFieldBriefMarkdown({
-                      lang,
-                      activeShape,
-                      regionLabel: overlapNames,
-                      ndviResult,
-                      riskSummary: {
-                        overallTier: clientMlResult.overallTier,
-                        meanRisk: clientMlResult.meanRisk,
-                        maxRisk: clientMlResult.maxRisk,
-                        highSharePct: clientMlResult.highSharePct,
-                        highElevatedPct: clientMlResult.highElevPct,
-                        scoredPixels: clientMlResult.scoredPixels,
-                        vegetationMode: clientMlResult.vegetationMode,
-                        priorLossPixels: clientMlResult.priorLossPixels,
-                        modelVersion: clientMlResult.modelVersion,
-                        hasFullCovariates: !clientMlResult.isRelativeFallback,
-                      },
-                      hotspots,
-                    });
-                    triggerDownload(
-                      `greenmount_field_brief_${activeShape.id}.md`,
-                      md,
-                      'text/markdown;charset=utf-8'
-                    );
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-50"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  {t.downloadBriefBtn}
-                </button>
-              )}
+              {clientMlResult && (() => {
+                const createBriefParams = (): FieldBriefParams => ({
+                  lang,
+                  activeShape,
+                  regionLabel:
+                    shapeAnalysis && shapeAnalysis.regions.length > 0
+                      ? shapeAnalysis.regions.map((r) => getRegionLabel(r, lang)).join(', ')
+                      : ndviResult?.meta.regionLabel || t.selectedArea,
+                  ndviResult,
+                  riskSummary: {
+                    overallTier: clientMlResult.overallTier,
+                    meanRisk: clientMlResult.meanRisk,
+                    maxRisk: clientMlResult.maxRisk,
+                    highSharePct: clientMlResult.highSharePct,
+                    highElevatedPct: clientMlResult.highElevPct,
+                    scoredPixels: clientMlResult.scoredPixels,
+                    vegetationMode: clientMlResult.vegetationMode,
+                    priorLossPixels: clientMlResult.priorLossPixels,
+                    modelVersion: clientMlResult.modelVersion,
+                    hasFullCovariates: !clientMlResult.isRelativeFallback,
+                  },
+                  hotspots,
+                });
+                return (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const md = buildFieldBriefMarkdown(createBriefParams());
+                        triggerDownload(
+                          `greenmount_field_brief_${activeShape.id}.md`,
+                          md,
+                          'text/markdown;charset=utf-8'
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-50"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      {t.downloadBriefBtn}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const txt = buildFieldBriefText(createBriefParams());
+                        triggerDownload(
+                          `greenmount_field_brief_${activeShape.id}.txt`,
+                          txt,
+                          'text/plain;charset=utf-8'
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-50"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      {t.downloadBriefTxtBtn}
+                    </button>
+                  </>
+                );
+              })()}
               <button
                 type="button"
                 onClick={handleCopyGeoJson}
@@ -725,7 +786,7 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                 <div>
                   <dt className="text-slate-500">{t.areaHectares}</dt>
                   <dd className="font-mono font-bold text-slate-900 text-sm tabular-nums mt-0.5">
-                    {geoSummary.areaHa.toLocaleString(undefined, { maximumFractionDigits: 2 })} ha
+                    {geoSummary.areaHa.toLocaleString(undefined, { maximumFractionDigits: 2 })} {t.haUnit}
                   </dd>
                 </div>
                 <div>
@@ -749,7 +810,7 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                 <div>
                   <dt className="text-slate-500">{t.vertices}</dt>
                   <dd className="font-mono text-slate-800 tabular-nums mt-0.5">
-                    {geoSummary.verticesCount} {t.pointsLabel} ({activeShape.kind})
+                    {geoSummary.verticesCount} {t.pointsLabel} ({activeShape.kind === 'box' ? t.shapeKindBox : t.shapeKindPolygon})
                   </dd>
                 </div>
                 <div>
@@ -787,7 +848,7 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                         ndviResult.meta.effectiveMaxCloud ?? ndviResult.meta.maxCloud
                       }%${
                         ndviResult.meta.cloudRelaxed ? ` (${t.cloudRelaxedNote})` : ''
-                      } · ${t.scaleLabel}: ${ndviResult.meta.scaleM} m`
+                      } · ${t.scaleLabel}: ${ndviResult.meta.scaleM} ${t.mUnit}`
                     : t.vegetationSubtitleFallback}
                 </p>
               </div>
@@ -893,12 +954,12 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                     <span className="text-red-700">
                       {t.decline} (&le;-0.15):{' '}
                       <strong>
-                        {ndviResult.change.declineHa.toFixed(2)} ha ({ndviResult.change.declinePct}%)
+                        {ndviResult.change.declineHa.toFixed(2)} {t.haUnit} ({ndviResult.change.declinePct}%)
                       </strong>
                     </span>
                     <span className="text-emerald-700">
                       {t.gainLabel} (&ge;+0.15):{' '}
-                      <strong>{ndviResult.change.gainHa.toFixed(2)} ha</strong>
+                      <strong>{ndviResult.change.gainHa.toFixed(2)} {t.haUnit}</strong>
                     </span>
                   </div>
                 )}
@@ -932,7 +993,7 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                         {sb.ndviTrendPerYear !== undefined && (
                           <span>
                             {t.ndviTrend5yrLabel}: {sb.ndviTrendPerYear >= 0 ? '+' : ''}
-                            {sb.ndviTrendPerYear.toFixed(3)}/yr
+                            {sb.ndviTrendPerYear.toFixed(3)}{t.perYrSuffix}
                           </span>
                         )}
                       </div>
@@ -960,11 +1021,11 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                                 className="w-2.5 h-2.5 rounded-xs shrink-0"
                                 style={{ backgroundColor: c.color }}
                               />
-                              {c.label}
+                              {getNdviClassLabel(c.id, lang)}
                             </td>
                             <td className="py-1.5 font-mono text-slate-600">{c.range}</td>
                             <td className="py-1.5 text-right font-mono tabular-nums text-slate-900 font-semibold">
-                              {c.areaHa.toFixed(2)} ha
+                              {c.areaHa.toFixed(2)} {t.haUnit}
                             </td>
                             <td className="py-1.5 text-right font-mono tabular-nums text-slate-600">
                               {c.pct.toFixed(1)}%
@@ -1121,7 +1182,7 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                       className="text-base font-bold mt-0.5"
                       style={{ color: TIER_COLORS[clientMlResult.overallTier] }}
                     >
-                      {clientMlResult.overallTier}
+                      {getTierLabel(clientMlResult.overallTier, lang)}
                     </div>
                   </div>
                   <div className="p-3 rounded bg-slate-50 border border-slate-200">
@@ -1154,10 +1215,10 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                           className="w-2.5 h-2.5 rounded-xs shrink-0"
                           style={{ backgroundColor: TIER_COLORS[tier] }}
                         />
-                        {tier}
+                        {getTierLabel(tier, lang)}
                       </span>
                       <span className="font-bold text-slate-900">
-                        {clientMlResult.tierCounts[tier].toLocaleString()} px
+                        {clientMlResult.tierCounts[tier].toLocaleString()} {t.pxUnit}
                       </span>
                     </div>
                   ))}
@@ -1166,7 +1227,7 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 font-mono tabular-nums">
                     {(clientMlResult.priorLossPixels ?? 0) > 0 && (
                       <span>
-                        {t.priorLossMaskedLabel}: {clientMlResult.priorLossPixels.toLocaleString()} px
+                        {t.priorLossMaskedLabel}: {clientMlResult.priorLossPixels.toLocaleString()} {t.pxUnit}
                       </span>
                     )}
                     {clientMlResult.modelVersion && (
@@ -1185,9 +1246,9 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs font-mono tabular-nums">
                   <div className="p-3 rounded bg-slate-50 border border-slate-200">
-                    <div className="text-slate-500 font-sans">1 km Cells / 2025 Pixels</div>
+                    <div className="text-slate-500 font-sans">{t.cellsAndPixelsLabel}</div>
                     <div className="text-base font-bold text-slate-900 mt-0.5">
-                      {shapeAnalysis.cellCount.toLocaleString()} ({shapeAnalysis.totalPixels.toLocaleString()} px)
+                      {shapeAnalysis.cellCount.toLocaleString()} ({shapeAnalysis.totalPixels.toLocaleString()} {t.pxUnit})
                     </div>
                   </div>
                   <div className="p-3 rounded bg-slate-50 border border-slate-200">
@@ -1205,7 +1266,7 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                   <div className="p-3 rounded bg-slate-50 border border-slate-200">
                     <div className="text-slate-500 font-sans">{t.highTierPixels}</div>
                     <div className="text-base font-bold text-red-700 mt-0.5">
-                      {shapeAnalysis.highPixelCount.toLocaleString()} px ({shapeAnalysis.highSharePct.toFixed(1)}%)
+                      {shapeAnalysis.highPixelCount.toLocaleString()} {t.pxUnit} ({shapeAnalysis.highSharePct.toFixed(1)}%)
                     </div>
                   </div>
                 </div>
@@ -1221,7 +1282,7 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                           className="w-2.5 h-2.5 rounded-xs shrink-0"
                           style={{ backgroundColor: TIER_COLORS[tier] }}
                         />
-                        {tier}
+                        {getTierLabel(tier, lang)}
                       </span>
                       <span className="font-bold text-slate-900">
                         {shapeAnalysis.tierCounts[tier].toLocaleString()} {t.cellsLabel}
@@ -1232,19 +1293,19 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
 
                 <div className="text-xs text-slate-600 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono tabular-nums">
                   <span>
-                    Regions:{' '}
+                    {t.regionsLabel}:{' '}
                     <strong className="font-sans text-slate-900">
                       {shapeAnalysis.regions.map((r) => getRegionLabel(r, lang)).join(', ')}
                     </strong>
                   </span>
                   {shapeAnalysis.meanHighRiskScore !== null && (
                     <span>
-                      Hotspot mean risk_score: <strong>{shapeAnalysis.meanHighRiskScore.toFixed(3)}</strong>
+                      {t.hotspotMeanRiskLabel}: <strong>{shapeAnalysis.meanHighRiskScore.toFixed(3)}</strong>
                     </span>
                   )}
                   {shapeAnalysis.meanHighRiskNdvi2025 !== null && (
                     <span>
-                      Hotspot mean ndvi2025: <strong>{shapeAnalysis.meanHighRiskNdvi2025.toFixed(3)}</strong>
+                      {t.hotspotMeanNdviLabel}: <strong>{shapeAnalysis.meanHighRiskNdvi2025.toFixed(3)}</strong>
                     </span>
                   )}
                 </div>
@@ -1281,7 +1342,7 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
       />
       </div>
 
-      {activeShape && (
+      {activeShape && printTarget === 'shape' ? (
         <div className="print-only-brief space-y-4 text-xs text-slate-900">
           <div className="border-b-2 border-slate-900 pb-3 flex items-start justify-between gap-4">
             <div>
@@ -1290,14 +1351,14 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                 {(shapeAnalysis && shapeAnalysis.regions.length > 0
                   ? shapeAnalysis.regions.map((r) => getRegionLabel(r, lang)).join(', ')
                   : ndviResult?.meta.regionLabel || t.selectedArea)}{' '}
-                · {activeShape.areaHa.toFixed(1)} ha ({(activeShape.areaHa / 100).toFixed(2)} km²)
+                · {activeShape.areaHa.toFixed(1)} {t.haUnit} ({(activeShape.areaHa / 100).toFixed(2)} km²)
               </p>
             </div>
             <div className="text-right font-mono text-[11px] text-slate-600">
               <div>{new Date().toISOString().slice(0, 10)}</div>
               {clientMlResult && (
                 <div>
-                  {clientMlResult.overallTier} {t.riskWordSuffix}
+                  {getTierLabel(clientMlResult.overallTier, lang)} {t.riskWordSuffix}
                 </div>
               )}
             </div>
@@ -1368,7 +1429,7 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                     <th className="p-1.5 border border-slate-300">{t.centroid}</th>
                     <th className="p-1.5 border border-slate-300 text-right">{t.areaLabel}</th>
                     <th className="p-1.5 border border-slate-300 text-right">{t.metricMaxRisk}</th>
-                    <th className="p-1.5 border border-slate-300">{t.droughtSignalTitle}</th>
+                    <th className="p-1.5 border border-slate-300">{t.hotspotDriverCol}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1379,12 +1440,14 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                         {hs.centerLat.toFixed(4)}°N, {hs.centerLon.toFixed(4)}°E
                       </td>
                       <td className="p-1.5 border border-slate-300 text-right font-mono">
-                        {hs.estimatedAreaHa.toFixed(2)} ha
+                        {hs.estimatedAreaHa.toFixed(2)} {t.haUnit}
                       </td>
                       <td className="p-1.5 border border-slate-300 text-right font-mono">
                         {hs.peakRisk.toFixed(3)}
                       </td>
-                      <td className="p-1.5 border border-slate-300">{hs.causeHint}</td>
+                      <td className="p-1.5 border border-slate-300">
+                        {getCauseHintLabel(hs.causeHint, lang)}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -1394,6 +1457,136 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
 
           <p className="text-[10px] text-slate-600 border-t border-slate-300 pt-2">
             {t.nonProbabilityCaveat}
+          </p>
+        </div>
+      ) : (
+        <div className="print-only-brief space-y-4 text-xs text-slate-900">
+          <div className="border-b-2 border-slate-900 pb-3 flex items-start justify-between gap-4">
+            <div>
+              <h1 className="text-lg font-bold">{t.regionalBriefTitle}</h1>
+              <p className="text-[11px] text-slate-600 mt-0.5">
+                {regionLabel} · {regionEco}
+              </p>
+            </div>
+            <div className="text-right font-mono text-[11px] text-slate-600">
+              <div>{new Date().toISOString().slice(0, 10)}</div>
+              {regionMeta.isHeldOutValidation && <div>{t.heldOutValidationTag}</div>}
+            </div>
+          </div>
+
+          {selectedSummary && (
+            <div className="grid grid-cols-4 gap-3 font-mono tabular-nums print-avoid-break">
+              <div className="p-2.5 border border-slate-300 rounded">
+                <div className="font-sans text-[10px] text-slate-500">{t.pixelsNonLoss}</div>
+                <div className="text-sm font-bold">{selectedSummary.pixels.toLocaleString()}</div>
+              </div>
+              <div className="p-2.5 border border-slate-300 rounded">
+                <div className="font-sans text-[10px] text-slate-500">{t.total1kmCells}</div>
+                <div className="text-sm font-bold">
+                  {(regionBreakdown?.totalCells ?? regionCells.length).toLocaleString()}
+                </div>
+              </div>
+              <div className="p-2.5 border border-slate-300 rounded">
+                <div className="font-sans text-[10px] text-slate-500">{t.meanRiskRanking}</div>
+                <div className="text-sm font-bold">{selectedSummary.mean_risk.toFixed(4)}</div>
+              </div>
+              <div className="p-2.5 border border-slate-300 rounded">
+                <div className="font-sans text-[10px] text-slate-500">{t.meanNdvi2025Label}</div>
+                <div className="text-sm font-bold">{selectedSummary.mean_ndvi2025.toFixed(4)}</div>
+              </div>
+            </div>
+          )}
+
+          {regionBreakdown && regionBreakdown.totalCells > 0 && (
+            <div className="space-y-1.5 print-avoid-break">
+              <h2 className="text-xs font-bold uppercase">{t.colTier1km}</h2>
+              <table className="w-full text-[11px] border-collapse border border-slate-300">
+                <thead>
+                  <tr className="bg-slate-100 text-left">
+                    <th className="p-1.5 border border-slate-300">{t.colTier1km}</th>
+                    <th className="p-1.5 border border-slate-300 text-right">{t.colCells}</th>
+                    <th className="p-1.5 border border-slate-300 text-right">{t.colShare}</th>
+                    <th className="p-1.5 border border-slate-300">{t.colFieldPriority}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(['High', 'Elevated', 'Medium', 'Low'] as const).map((tier) => {
+                    const count = regionBreakdown[tier];
+                    const share = (count / regionBreakdown.totalCells) * 100;
+                    const note =
+                      tier === 'High'
+                        ? t.priority1Note
+                        : tier === 'Elevated'
+                          ? t.priority2Note
+                          : tier === 'Medium'
+                            ? t.priorityRoutineNote
+                            : t.priorityLowNote;
+                    return (
+                      <tr key={tier}>
+                        <td className="p-1.5 border border-slate-300 font-semibold">
+                          {getTierLabel(tier, lang)}
+                        </td>
+                        <td className="p-1.5 border border-slate-300 text-right font-mono">
+                          {count.toLocaleString()}
+                        </td>
+                        <td className="p-1.5 border border-slate-300 text-right font-mono">
+                          {share.toFixed(1)}%
+                        </td>
+                        <td className="p-1.5 border border-slate-300">{note}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {topRegionCells.length > 0 && (
+            <div className="space-y-1.5 print-avoid-break">
+              <h2 className="text-xs font-bold uppercase">
+                {t.topCellsHeading}: {regionLabel}
+              </h2>
+              <table className="w-full text-[11px] border-collapse border border-slate-300">
+                <thead>
+                  <tr className="bg-slate-100 text-left">
+                    <th className="p-1.5 border border-slate-300 text-right">{t.colCellLon}</th>
+                    <th className="p-1.5 border border-slate-300 text-right">{t.colCellLat}</th>
+                    <th className="p-1.5 border border-slate-300 text-right">{t.colCellPixels}</th>
+                    <th className="p-1.5 border border-slate-300 text-right">{t.colCellMeanRisk}</th>
+                    <th className="p-1.5 border border-slate-300 text-right">{t.colCellHighShare}</th>
+                    <th className="p-1.5 border border-slate-300">{t.colCellTier}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {topRegionCells.slice(0, 15).map((c) => (
+                    <tr key={c.id}>
+                      <td className="p-1.5 border border-slate-300 text-right font-mono">
+                        {c.cell_lon.toFixed(3)}
+                      </td>
+                      <td className="p-1.5 border border-slate-300 text-right font-mono">
+                        {c.cell_lat.toFixed(3)}
+                      </td>
+                      <td className="p-1.5 border border-slate-300 text-right font-mono">
+                        {c.pixels.toLocaleString()}
+                      </td>
+                      <td className="p-1.5 border border-slate-300 text-right font-mono">
+                        {c.mean_risk.toFixed(3)}
+                      </td>
+                      <td className="p-1.5 border border-slate-300 text-right font-mono">
+                        {(c.high_share * 100).toFixed(1)}%
+                      </td>
+                      <td className="p-1.5 border border-slate-300 font-semibold">
+                        {getTierLabel(c.cell_tier, lang)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <p className="text-[10px] text-slate-600 border-t border-slate-300 pt-2">
+            {t.methodologyBannerBody}
           </p>
         </div>
       )}

@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import uzbekistanBoundary from '../data/uzbekistanBoundary.json';
 import type { FieldRouteResult, LocalizedHotspot } from '../lib/hotspotClusters';
-import { translations, type Language } from '../lib/i18n';
+import { getNdviClassLabel, translations, type Language } from '../lib/i18n';
 import {
   computeGeodesicAreaHa,
   createBoxVertices,
@@ -27,6 +27,7 @@ import {
 } from '../lib/predictions';
 import {
   getRegionLabel,
+  getTierLabel,
   REGION_META,
   REGION_ORDER,
   TIER_COLORS,
@@ -135,8 +136,17 @@ function deduplicateVertices(pts: LatLngPoint[]): LatLngPoint[] {
 }
 
 
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function build1KmGridPopupHtml(cell: RiskGridCell1Km, lang: Language): string {
-  const regLabel = getRegionLabel(cell.region, lang);
+  const regLabel = escapeHtml(getRegionLabel(cell.region, lang));
   const tierColor = TIER_COLORS[cell.cell_tier] ?? '#64748b';
   const shareLabel =
     lang === 'ru'
@@ -153,17 +163,17 @@ function build1KmGridPopupHtml(cell: RiskGridCell1Km, lang: Language): string {
   return `<div style="font-family:'DM Sans',sans-serif; font-size:12px; padding:10px 12px; min-width:220px; color:#0f172a;">
     <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; border-bottom:1px solid #e2e8f0; padding-bottom:6px; margin-bottom:6px;">
       <span style="font-weight:700; color:#0f172a;">${regLabel}</span>
-      <span style="font-weight:700; color:${tierColor};">${cell.cell_tier}</span>
+      <span style="font-weight:700; color:${tierColor};">${escapeHtml(getTierLabel(cell.cell_tier, lang))}</span>
     </div>
     <div style="font-size:11.5px; line-height:1.6; color:#334155;">
-      <div>${shareLabel}: <strong style="color:#0f172a;">${(cell.high_share * 100).toFixed(1)}%</strong></div>
-      <div>${pxLabel}: <strong style="color:#0f172a;">${cell.pixels.toLocaleString()}</strong></div>
+      <div>${escapeHtml(shareLabel)}: <strong style="color:#0f172a;">${(cell.high_share * 100).toFixed(1)}%</strong></div>
+      <div>${escapeHtml(pxLabel)}: <strong style="color:#0f172a;">${cell.pixels.toLocaleString()}</strong></div>
     </div>
   </div>`;
 }
 
 function buildHotspotPopupHtml(px: HighRiskPixel, lang: Language): string {
-  const regLabel = getRegionLabel(px.region, lang);
+  const regLabel = escapeHtml(getRegionLabel(px.region, lang));
   const title =
     lang === 'ru' ? 'Очаг топ-10%' : lang === 'uz' ? 'Top-10% zona' : 'Top-Risk Zone';
   const sub =
@@ -174,12 +184,12 @@ function buildHotspotPopupHtml(px: HighRiskPixel, lang: Language): string {
         : 'Top 10% risk tier for 2025–2030 NDVI decline';
   return `<div style="font-family:'DM Sans',sans-serif; font-size:12px; padding:10px 12px; min-width:210px; color:#0f172a;">
     <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; border-bottom:1px solid #e2e8f0; padding-bottom:6px; margin-bottom:6px;">
-      <span style="font-weight:700; color:#dc2626;">${title}</span>
+      <span style="font-weight:700; color:#dc2626;">${escapeHtml(title)}</span>
       <span style="font-size:11px; color:#475569;">${regLabel}</span>
     </div>
     <div style="font-size:11.5px; line-height:1.6; color:#334155;">
       <div>NDVI 2025: <strong style="color:#0f172a;">${px.ndvi2025.toFixed(2)}</strong></div>
-      <div style="color:#64748b;">${sub}</div>
+      <div style="color:#64748b;">${escapeHtml(sub)}</div>
     </div>
   </div>`;
 }
@@ -1201,22 +1211,22 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       const elevWord = lang === 'ru' ? 'Высота/уклон' : lang === 'uz' ? 'Balandlik/qiyalik' : 'Elev / Slope';
       const terrainLine =
         hs.elevationM !== undefined
-          ? `<div>${elevWord}: <strong style="color:#0f172a;">${hs.elevationM} m${
+          ? `<div>${escapeHtml(elevWord)}: <strong style="color:#0f172a;">${hs.elevationM} ${escapeHtml(t.mUnit)}${
               hs.slopeDeg !== undefined ? ` · ${hs.slopeDeg}°` : ''
             }</strong></div>`
           : '';
 
-      const popupHtml = `<div style="font-family:'DM Sans',sans-serif;font-size:12px;padding:8px 10px;min-width:215px;color:#0f172a;">
+      const popupHtml = `<div style="font-family:'DM Sans',sans-serif; font-size:12px;padding:8px 10px;min-width:215px;color:#0f172a;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid #e2e8f0;padding-bottom:5px;padding-right:18px;margin-bottom:5px;">
-          <span style="font-weight:700;color:#0f172a;">${hotspotWord} #${rankNo}</span>
-          <span style="font-weight:700;color:${bg};">${hs.dominantTier}</span>
+          <span style="font-weight:700;color:#0f172a;">${escapeHtml(hotspotWord)} #${rankNo}</span>
+          <span style="font-weight:700;color:${bg};">${escapeHtml(getTierLabel(hs.dominantTier, lang))}</span>
         </div>
         <div style="font-size:11.5px;line-height:1.55;color:#334155;">
-          <div>${peakRiskWord}: <strong style="color:#0f172a;">${hs.peakRisk.toFixed(3)}</strong> (~${hs.estimatedAreaHa.toFixed(2)} ha)</div>
+          <div>${escapeHtml(peakRiskWord)}: <strong style="color:#0f172a;">${hs.peakRisk.toFixed(3)}</strong> (~${hs.estimatedAreaHa.toFixed(2)} ${escapeHtml(t.haUnit)})</div>
           <div>NDVI: <strong style="color:#15803d;">${hs.meanNdvi.toFixed(2)}</strong></div>
           ${ndmiLine}
           ${terrainLine}
-          <div style="margin-top:4px;font-weight:600;color:#0f172a;">${causeLabelFor(hs.causeHint)}</div>
+          <div style="margin-top:4px;font-weight:600;color:#0f172a;">${escapeHtml(causeLabelFor(hs.causeHint))}</div>
         </div>
       </div>`;
 
@@ -1294,7 +1304,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       <div className="hidden md:flex relative z-20 flex-wrap items-center justify-between gap-2 px-3 py-2 bg-white border-b border-slate-200">
         <div className="flex flex-wrap items-center gap-1.5">
           <select
-            aria-label="Filter study region"
+            aria-label={t.ariaFilterRegion}
             value={selectedRegion}
             onChange={(e) => onSelectRegion(e.target.value as RegionId | 'all')}
             className="px-2.5 py-1.5 text-xs font-semibold rounded border border-slate-300 bg-slate-50 text-slate-900 hover:bg-slate-100 whitespace-nowrap shrink-0"
@@ -1439,7 +1449,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
             <div className="inline-flex flex-wrap items-center gap-2">
               <div
                 role="group"
-                aria-label="Map overlay mode"
+                aria-label={t.ariaOverlayMode}
                 className="inline-flex rounded border border-slate-300 overflow-hidden text-xs bg-white"
               >
                 <button
@@ -1498,7 +1508,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
               {shapeOverlayMode === 'risk' && (
                 <div
                   role="group"
-                  aria-label="Risk view mode"
+                  aria-label={t.ariaRiskViewMode}
                   className="inline-flex rounded border border-slate-300 overflow-hidden text-[11px] bg-white"
                 >
                   {(
@@ -1541,7 +1551,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
               {showGridLayer && (
                 <div
                   role="group"
-                  aria-label="Risk view mode"
+                  aria-label={t.ariaRiskViewMode}
                   className="inline-flex rounded border border-slate-300 overflow-hidden text-[11px] bg-white"
                 >
                   {(
@@ -1581,7 +1591,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                 value={mlLayerOpacity}
                 onChange={(e) => setMlLayerOpacity(Number(e.target.value))}
                 className="w-16 accent-slate-800 cursor-pointer"
-                title="Adjust territory opacity"
+                title={t.titleOpacitySlider}
               />
               <span className="font-mono text-[11px] text-slate-600 w-8">
                 {Math.round(mlLayerOpacity * 100)}%
@@ -1670,7 +1680,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
         <div className="md:hidden absolute top-2.5 left-2.5 right-2.5 z-[450]">
           <div className="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             <select
-              aria-label="Filter study region"
+              aria-label={t.ariaFilterRegion}
               value={selectedRegion}
               onChange={(e) => onSelectRegion(e.target.value as RegionId | 'all')}
               className="h-10 px-3 text-xs font-semibold rounded-full border border-slate-300/90 bg-white/95 backdrop-blur-md text-slate-900 shadow-md whitespace-nowrap shrink-0"
@@ -1790,7 +1800,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
           {mobileLayersOpen && (
             <div className="w-64 bg-white/95 backdrop-blur-md border border-slate-200 rounded-2xl shadow-xl p-3 space-y-3 text-xs text-slate-800">
               <div>
-                <div className="text-[11px] font-semibold text-slate-500 mb-1.5">Basemap</div>
+                <div className="text-[11px] font-semibold text-slate-500 mb-1.5">{t.basemapLabel}</div>
                 <div className="grid grid-cols-3 rounded-lg border border-slate-200 overflow-hidden bg-slate-50">
                   {(['map', 'topo', 'satellite'] as BasemapMode[]).map((bMode, idx) => (
                     <button
@@ -1899,7 +1909,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
             <div className="flex flex-col bg-white/95 backdrop-blur-md border border-slate-300/90 rounded-2xl shadow-md overflow-hidden">
               <button
                 type="button"
-                aria-label="Zoom in"
+                aria-label={t.ariaZoomIn}
                 onClick={() => mapRef.current?.zoomIn()}
                 className="w-10 h-10 inline-flex items-center justify-center text-slate-700 hover:bg-slate-100 border-b border-slate-200"
               >
@@ -1907,7 +1917,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
               </button>
               <button
                 type="button"
-                aria-label="Zoom out"
+                aria-label={t.ariaZoomOut}
                 onClick={() => mapRef.current?.zoomOut()}
                 className="w-10 h-10 inline-flex items-center justify-center text-slate-700 hover:bg-slate-100 border-b border-slate-200"
               >
@@ -1999,15 +2009,15 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                   <>
                     <span className="inline-flex items-center gap-1">
                       <span className="w-2 h-2 rounded-xs bg-[#dc2626]/70" />
-                      High
+                      {t.shortHigh}
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <span className="w-2 h-2 rounded-xs bg-[#ea580c]/55" />
-                      Elev
+                      {t.shortElev}
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <span className="w-2 h-2 rounded-xs bg-[#eab308]/45" />
-                      Med
+                      {t.shortMed}
                     </span>
                     <span className="inline-flex items-center gap-1 text-slate-500">
                       <span className="w-2 h-2 rounded-xs border border-dashed border-slate-400 bg-transparent" />
@@ -2056,7 +2066,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
             {showGridLayer && (!activeShape || shapeOverlayMode === 'risk') && (
               <div
                 role="group"
-                aria-label="Risk view mode"
+                aria-label={t.ariaRiskViewMode}
                 className="inline-flex rounded-full bg-white/95 backdrop-blur-md border border-slate-300/90 p-0.5 shadow-md text-[11px]"
               >
                 {(
@@ -2084,7 +2094,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
             {activeShape && (
               <div
                 role="group"
-                aria-label="Map overlay mode"
+                aria-label={t.ariaOverlayMode}
                 className="inline-flex rounded-full bg-white/95 backdrop-blur-md border border-slate-300/90 p-1 shadow-lg text-xs"
               >
                 <button
@@ -2158,7 +2168,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
         <div className="hidden md:flex absolute top-3 right-3 z-[400] flex-col bg-white/95 border border-slate-300 rounded shadow-sm overflow-hidden">
           <button
             type="button"
-            aria-label="Zoom in"
+            aria-label={t.ariaZoomIn}
             onClick={() => mapRef.current?.zoomIn()}
             className="p-2 text-slate-700 hover:bg-slate-100 border-b border-slate-200"
           >
@@ -2166,7 +2176,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
           </button>
           <button
             type="button"
-            aria-label="Zoom out"
+            aria-label={t.ariaZoomOut}
             onClick={() => mapRef.current?.zoomOut()}
             className="p-2 text-slate-700 hover:bg-slate-100 border-b border-slate-200"
           >
@@ -2290,7 +2300,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                     <>
                       <span className="text-slate-400">·</span>
                       <span className="font-semibold" style={{ color: TIER_COLORS[mlTier] }}>
-                        Risk: {mlTier} ({mlScore.toFixed(3)})
+                        {t.riskCursorLabel}: {getTierLabel(mlTier, lang)} ({mlScore.toFixed(3)})
                       </span>
                     </>
                   )}
@@ -2312,7 +2322,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                     style={{ backgroundColor: item.color }}
                   />
                   <span className="font-mono text-slate-600">{item.range}</span>
-                  <span>{item.label}</span>
+                  <span>{getNdviClassLabel(item.id, lang)}</span>
                 </div>
               ))}
             </div>

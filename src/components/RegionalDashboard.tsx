@@ -4,6 +4,7 @@ import { translations, type Language } from '../lib/i18n';
 import {
   getRegionEcosystem,
   getRegionLabel,
+  getTierLabel,
   REGION_META,
   REGION_ORDER,
   TIER_COLORS,
@@ -162,7 +163,7 @@ export const RegionalDashboard: React.FC<RegionalDashboardProps> = ({
                   <div className="flex items-baseline justify-between gap-2">
                     <h3 className="text-sm font-bold text-slate-900">{label}</h3>
                     <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-                      {row.pixels.toLocaleString()} px
+                      {row.pixels.toLocaleString()} {t.pxUnit}
                     </span>
                   </div>
                   <div className="text-xs text-slate-600">
@@ -183,7 +184,7 @@ export const RegionalDashboard: React.FC<RegionalDashboardProps> = ({
                     <dd className="font-mono font-bold text-slate-900 text-sm tabular-nums">
                       {row.mean_risk.toFixed(3)}{' '}
                       <span className="text-[11px] font-normal text-slate-500">
-                        (med {row.median_risk.toFixed(3)})
+                        ({t.medShort} {row.median_risk.toFixed(3)})
                       </span>
                     </dd>
                   </div>
@@ -223,7 +224,7 @@ export const RegionalDashboard: React.FC<RegionalDashboardProps> = ({
                               width: `${pct}%`,
                               backgroundColor: TIER_COLORS[tier],
                             }}
-                            title={`${tier}: ${tb[tier]} cells (${pct.toFixed(1)}%)`}
+                            title={`${getTierLabel(tier, lang)}: ${tb[tier]} ${t.cellsLabel} (${pct.toFixed(1)}%)`}
                           />
                         );
                       })}
@@ -231,7 +232,7 @@ export const RegionalDashboard: React.FC<RegionalDashboardProps> = ({
                     <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 tabular-nums">
                       <span>{totalCells.toLocaleString()} × 1 km</span>
                       <span>
-                        H:{tb.High} · E:{tb.Elevated} · M:{tb.Medium} · L:{tb.Low}
+                        {t.shortHigh}:{tb.High} · {t.shortElev}:{tb.Elevated} · {t.shortMed}:{tb.Medium} · {t.shortLow}:{tb.Low}
                       </span>
                     </div>
                   </div>
@@ -275,15 +276,15 @@ export const RegionalDashboard: React.FC<RegionalDashboardProps> = ({
             <div className="flex items-center gap-3 text-[11px] text-slate-600">
               <span className="inline-flex items-center gap-1">
                 <span className="w-2.5 h-2.5 rounded-xs bg-slate-900 inline-block" />
-                Mean Risk
+                {t.legendMeanRisk}
               </span>
               <span className="inline-flex items-center gap-1">
                 <span className="w-2.5 h-2.5 rounded-xs bg-sky-600 inline-block" />
-                Median Risk
+                {t.legendMedianRisk}
               </span>
               <span className="inline-flex items-center gap-1">
                 <span className="w-2.5 h-2.5 rounded-xs bg-amber-500 inline-block" />
-                Indicative Baseline
+                {t.legendIndicativeBaseline}
               </span>
             </div>
           </div>
@@ -323,12 +324,12 @@ export const RegionalDashboard: React.FC<RegionalDashboardProps> = ({
             {orderedSummaries.map((row, idx) => {
               const x0 = padL + idx * groupW + (groupW - barW * 3 - 4) / 2;
               const vals = [
-                { val: row.mean_risk, color: '#0f172a', label: 'Mean risk ranking' },
-                { val: row.median_risk, color: '#0284c7', label: 'Median risk ranking' },
+                { val: row.mean_risk, color: '#0f172a', label: t.meanRiskRanking },
+                { val: row.median_risk, color: '#0284c7', label: t.medianRiskRanking },
                 {
                   val: row.indicative_loss_share,
                   color: '#f59e0b',
-                  label: 'Indicative baseline rate (not a forecast)',
+                  label: t.indicativeBaselineLabel,
                 },
               ];
               const label = getRegionLabel(row.region, lang);
@@ -412,7 +413,7 @@ export const RegionalDashboard: React.FC<RegionalDashboardProps> = ({
                     className="w-2.5 h-2.5 rounded-xs inline-block"
                     style={{ backgroundColor: TIER_COLORS[tier] }}
                   />
-                  {tier}
+                  {getTierLabel(tier, lang)}
                 </span>
               ))}
             </div>
@@ -441,7 +442,7 @@ export const RegionalDashboard: React.FC<RegionalDashboardProps> = ({
                       {label}
                     </span>
                     <span className="font-mono text-[11px] text-slate-600 tabular-nums">
-                      {tb.totalCells.toLocaleString()} cells · High {tb.High} (
+                      {tb.totalCells.toLocaleString()} {t.cellsLabel} · {getTierLabel('High', lang)} {tb.High} (
                       {((tb.High / tb.totalCells) * 100).toFixed(1)}%)
                     </span>
                   </div>
@@ -457,7 +458,7 @@ export const RegionalDashboard: React.FC<RegionalDashboardProps> = ({
                             width: `${pct}%`,
                             backgroundColor: TIER_COLORS[tier],
                           }}
-                          title={`${label} · ${tier}: ${count} cells (${pct.toFixed(1)}%)`}
+                          title={`${label} · ${getTierLabel(tier, lang)}: ${count} ${t.cellsLabel} (${pct.toFixed(1)}%)`}
                         />
                       );
                     })}
@@ -474,7 +475,7 @@ export const RegionalDashboard: React.FC<RegionalDashboardProps> = ({
         <div className="px-4 py-2.5 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-xs font-bold text-slate-900">{t.comparisonTableTitle}</h3>
           <span className="text-[11px] text-slate-500">
-            Within-region ranking · Click row to focus map
+            {t.chartClickFocusHint}
           </span>
         </div>
 
@@ -488,23 +489,23 @@ export const RegionalDashboard: React.FC<RegionalDashboardProps> = ({
                     onClick={() => handleSort('region')}
                     className="hover:text-slate-900 inline-flex items-center"
                   >
-                    Region {renderSortIcon('region')}
+                    {t.colRegion} {renderSortIcon('region')}
                   </button>
                 </th>
                 {(
                   [
-                    ['pixels', '2025 Pixels'],
-                    ['totalCells', '1 km Cells'],
-                    ['mean_risk', 'Mean Risk (rank)'],
-                    ['median_risk', 'Median Risk'],
-                    ['high_tier_pixels', 'High-Tier (Top 10%)'],
-                    ['mean_ndvi2025', 'Mean NDVI 2025'],
-                    ['indicative_loss_share', 'Indicative Baseline*'],
+                    ['pixels', t.colPixels2025],
+                    ['totalCells', t.colCells1km],
+                    ['mean_risk', t.colMeanRiskRank],
+                    ['median_risk', t.colMedianRisk],
+                    ['high_tier_pixels', t.colHighTierTop10],
+                    ['mean_ndvi2025', t.colMeanNdvi2025],
+                    ['indicative_loss_share', t.colIndicativeBaseline],
                   ] as [SortKey, string][]
                 ).map(([key, colLabel]) => (
                   <th
                     key={key}
-                    className="py-2 px-3 text-right font-semibold whitespace-nowrap font-mono"
+                    className="py-2 px-3 text-right font-semibold whitespace-nowrap font-sans"
                   >
                     <button
                       type="button"
@@ -517,7 +518,7 @@ export const RegionalDashboard: React.FC<RegionalDashboardProps> = ({
                   </th>
                 ))}
                 <th className="py-2 px-3 text-right font-semibold whitespace-nowrap">
-                  Report
+                  {t.colReport}
                 </th>
               </tr>
             </thead>
@@ -539,7 +540,7 @@ export const RegionalDashboard: React.FC<RegionalDashboardProps> = ({
                       {label}
                       {meta.isHeldOutValidation && (
                         <span className="ml-1.5 text-[11px] font-normal text-emerald-700">
-                          (held-out test)
+                          {t.heldOutShortTag}
                         </span>
                       )}
                     </td>
@@ -573,7 +574,7 @@ export const RegionalDashboard: React.FC<RegionalDashboardProps> = ({
                         }}
                         className="text-sky-700 hover:text-sky-900 font-semibold hover:underline"
                       >
-                        Open
+                        {t.openBtn}
                       </button>
                     </td>
                   </tr>
@@ -584,7 +585,7 @@ export const RegionalDashboard: React.FC<RegionalDashboardProps> = ({
         </div>
 
         <div className="px-4 py-2 bg-slate-50 border-t border-slate-200 text-[11px] text-slate-600">
-          *Indicative baseline rate (<code>indicative_loss_share</code>) is shown as an indicative baseline rate only, not a precise forecast. <code>risk_score</code> is a within-region ranking (higher = riskier), NOT a probability.
+          *{t.dashboardFootnotePrefix} (<code>indicative_loss_share</code>) {t.dashboardFootnoteBody}
         </div>
       </section>
 
@@ -595,7 +596,7 @@ export const RegionalDashboard: React.FC<RegionalDashboardProps> = ({
           <p className="text-slate-600 leading-relaxed max-w-4xl">
             {t.methodologyBannerBody}{' '}
             <span className="font-mono text-slate-800">
-              (baysun held-out: PR-AUC {VALIDATION_METRICS.prAuc} vs {VALIDATION_METRICS.prBaseline} baseline · ROC-AUC {VALIDATION_METRICS.rocAuc})
+              ({getRegionLabel(VALIDATION_METRICS.heldOutRegion, lang)} {t.heldOutValidationTag}: PR-AUC {VALIDATION_METRICS.prAuc} / {VALIDATION_METRICS.prBaseline} {t.baselineWord} · ROC-AUC {VALIDATION_METRICS.rocAuc})
             </span>
           </p>
         </div>
