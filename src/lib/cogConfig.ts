@@ -17,12 +17,21 @@ export type CogBandKey =
   | 'dist_settlement_m'
   | 'dist_cropland_m';
 
+export type OptionalV3BandKey =
+  | 'dist_water_m'
+  | 'dist_roads_m'
+  | 's1_vh_vv_db'
+  | 'spring_vpd_kpa'
+  | 'spring_precip_mm';
+
 export interface CogBandSpec {
-  key: CogBandKey;
+  key: CogBandKey | OptionalV3BandKey | 'hansen_lossyear';
   filename: string;
   dtype: 'int16' | 'uint8' | 'uint16';
   nodata: number;
   units: string;
+  scale?: number;
+  resampleMethod?: 'nearest' | 'bilinear';
 }
 
 export const COG_BAND_SPECS: Record<CogBandKey, CogBandSpec> = {
@@ -84,13 +93,62 @@ export const COG_BAND_SPECS: Record<CogBandKey, CogBandSpec> = {
   },
 };
 
-export const OPTIONAL_HANSEN_LOSSYEAR_SPEC = {
+export const OPTIONAL_HANSEN_LOSSYEAR_SPEC: CogBandSpec = {
   key: 'hansen_lossyear',
   filename: 'uz_hansen_lossyear.tif',
   dtype: 'uint8',
   nodata: 255,
   units: 'year_offset_2000',
-} as const;
+  resampleMethod: 'nearest',
+};
+
+export const OPTIONAL_V3_BAND_SPECS: Record<OptionalV3BandKey, CogBandSpec> = {
+  dist_water_m: {
+    key: 'dist_water_m',
+    filename: 'uz_dist_water_m.tif',
+    dtype: 'uint16',
+    nodata: 65535,
+    units: 'meters',
+    scale: 1,
+    resampleMethod: 'bilinear',
+  },
+  dist_roads_m: {
+    key: 'dist_roads_m',
+    filename: 'uz_dist_roads_m.tif',
+    dtype: 'uint16',
+    nodata: 65535,
+    units: 'meters',
+    scale: 1,
+    resampleMethod: 'bilinear',
+  },
+  s1_vh_vv_db: {
+    key: 's1_vh_vv_db',
+    filename: 'uz_s1_vh_vv_2025.tif',
+    dtype: 'int16',
+    nodata: -32768,
+    units: 'dB',
+    scale: 0.01,
+    resampleMethod: 'bilinear',
+  },
+  spring_vpd_kpa: {
+    key: 'spring_vpd_kpa',
+    filename: 'uz_spring_vpd_2025.tif',
+    dtype: 'uint16',
+    nodata: 65535,
+    units: 'kPa',
+    scale: 0.01,
+    resampleMethod: 'bilinear',
+  },
+  spring_precip_mm: {
+    key: 'spring_precip_mm',
+    filename: 'uz_spring_precip_2025.tif',
+    dtype: 'uint16',
+    nodata: 65535,
+    units: 'mm',
+    scale: 1,
+    resampleMethod: 'bilinear',
+  },
+};
 
 function sanitizeCogBaseUrl(candidate: string): string {
   const trimmed = candidate.trim().replace(/\/+$/, '');
@@ -151,5 +209,19 @@ export function getCogBandUrls(baseUrl = getCogBaseUrl()): Record<CogBandKey, st
     landcover: `${clean}/${COG_BAND_SPECS.landcover.filename}`,
     dist_settlement_m: `${clean}/${COG_BAND_SPECS.dist_settlement_m.filename}`,
     dist_cropland_m: `${clean}/${COG_BAND_SPECS.dist_cropland_m.filename}`,
+  };
+}
+
+export function getOptionalV3BandUrls(
+  baseUrl = getCogBaseUrl()
+): Record<OptionalV3BandKey, string> | null {
+  const clean = baseUrl.trim().replace(/\/+$/, '');
+  if (!clean) return null;
+  return {
+    dist_water_m: `${clean}/${OPTIONAL_V3_BAND_SPECS.dist_water_m.filename}`,
+    dist_roads_m: `${clean}/${OPTIONAL_V3_BAND_SPECS.dist_roads_m.filename}`,
+    s1_vh_vv_db: `${clean}/${OPTIONAL_V3_BAND_SPECS.s1_vh_vv_db.filename}`,
+    spring_vpd_kpa: `${clean}/${OPTIONAL_V3_BAND_SPECS.spring_vpd_kpa.filename}`,
+    spring_precip_mm: `${clean}/${OPTIONAL_V3_BAND_SPECS.spring_precip_mm.filename}`,
   };
 }

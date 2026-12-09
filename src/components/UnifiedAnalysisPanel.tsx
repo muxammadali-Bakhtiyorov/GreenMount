@@ -25,9 +25,18 @@ import {
   buildFieldBriefText,
   type FieldBriefParams,
 } from '../lib/fieldBrief';
-import type { FieldRouteResult, HotspotCauseHint, LocalizedHotspot } from '../lib/hotspotClusters';
-import { getCauseHintLabel, translations, type Language } from '../lib/i18n';
-import { determineVegetationMode, type VegetationMode } from '../lib/mlModel2030';
+import type { FieldRouteResult, LocalizedHotspot } from '../lib/hotspotClusters';
+import {
+  getAridHealthClassLabel,
+  getCauseHintLabel,
+  translations,
+  type Language,
+} from '../lib/i18n';
+import {
+  determineVegetationMode,
+  MIN_ARID_PIXEL_NDVI,
+  type VegetationMode,
+} from '../lib/mlModel2030';
 import { triggerDownload } from '../lib/predictions';
 import { getTierLabel, TIER_COLORS } from '../lib/risk2030Data';
 import type { DrawnShape } from '../types/deforestation';
@@ -51,6 +60,9 @@ export interface UnifiedRiskSummary {
   tierCounts?: Record<RiskTier, number>;
   vegetationMode?: VegetationMode;
   priorLossPixels?: number;
+  recoveredLossPixels?: number;
+  consecutiveDeficitYears?: number;
+  springEphemeralWarning?: boolean;
   modelVersion?: string;
 }
 
@@ -135,12 +147,14 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
 
   const ndviOk = ndviResult?.status === 'ok';
   const meanNdvi = ndviOk ? ndviResult.stats.mean : null;
-  const vegMode = meanNdvi !== null ? determineVegetationMode(meanNdvi) : null;
+  const meanMsavi2 = ndviOk ? ndviResult.msavi2Stats?.mean : undefined;
+  const vegMode = meanNdvi !== null ? determineVegetationMode(meanNdvi, meanMsavi2) : null;
   const isVegetated = vegMode !== null && vegMode !== 'bare';
   const isAridMode = vegMode === 'arid_saxaul';
   const isLowVegetation =
     !isNdviAnalyzing &&
-    ((ndviResult?.status === 'ok' && determineVegetationMode(ndviResult.stats.mean) === 'bare') ||
+    ((ndviResult?.status === 'ok' &&
+      determineVegetationMode(ndviResult.stats.mean, ndviResult.msavi2Stats?.mean) === 'bare') ||
       ndviResult?.status === 'empty');
 
   const renderTakeaway = (summary: UnifiedRiskSummary) => {
@@ -316,7 +330,7 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                     <span className="text-slate-500 font-medium">...</span>
                   ) : isLowVegetation ? (
                     <span className="text-amber-700 font-semibold truncate block">
-                      NDVI &lt; 0.12
+                      NDVI &lt; {MIN_ARID_PIXEL_NDVI.toFixed(2)}
                     </span>
                   ) : riskSummary ? (
                     <span className="inline-flex items-baseline gap-1.5 truncate">
@@ -482,6 +496,15 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                     </span>
                   </div>
 
+                  {ndviResult.msavi2Stats && (
+                    <div className="flex items-center justify-between rounded border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] font-mono tabular-nums">
+                      <span className="font-sans text-slate-600">{t.msavi2Label}</span>
+                      <span className="font-semibold text-slate-900">
+                        {ndviResult.msavi2Stats.mean.toFixed(3)} ({t.medShort} {ndviResult.msavi2Stats.median.toFixed(3)})
+                      </span>
+                    </div>
+                  )}
+
                   {ndviResult.droughtAnalysis && (() => {
                     const da = ndviResult.droughtAnalysis;
                     const diagLabelMap: Record<DroughtDiagnosis, string> = {
@@ -533,9 +556,28 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                     );
                   })()}
 
+                  {(ndviResult.droughtAnalysis?.springEphemeralRisk ||
+                    ndviResult.seasonalBaseline?.springEphemeralWindow ||
+                    riskSummary?.springEphemeralWarning) && (
+                    <div
+                      role="note"
+                      className="flex items-start gap-2 rounded border border-amber-200 bg-amber-50/90 px-3 py-2 text-[11px] text-amber-950 leading-relaxed"
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                      <div className="space-y-0.5">
+                        <div className="font-semibold">{t.springEphemeralWarningTitle}</div>
+                        <p className="text-amber-900/90">{t.springEphemeralWarningBody}</p>
+                      </div>
+                    </div>
+                  )}
+
                   {ndviResult.seasonalBaseline && (() => {
                     const sb = ndviResult.seasonalBaseline;
                     const anom = sb.ndviAnomalyVsNorm;
+                    const lagYears =
+                      ndviResult.droughtAnalysis?.consecutiveDeficitYears ??
+                      sb.consecutiveDeficitYears ??
+                      0;
                     return (
                       <div className="rounded border border-slate-200 bg-slate-50/80 px-3 py-2 space-y-1 text-[11px]">
                         <div className="flex items-center justify-between gap-2">
@@ -568,6 +610,11 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                             <span>
                               {t.ndviTrend5yrLabel}: {sb.ndviTrendPerYear >= 0 ? '+' : ''}
                               {sb.ndviTrendPerYear.toFixed(3)}{t.perYrSuffix}
+                            </span>
+                          )}
+                          {lagYears >= 2 && (
+                            <span className="text-amber-800 font-semibold">
+                              {t.droughtLagLabel}: {lagYears}
                             </span>
                           )}
                         </div>
@@ -650,6 +697,33 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                   {ndviOk && (
                     <>
                       <NdviClassBarChart classes={ndviResult.classes} lang={lang} />
+                      {ndviResult.aridHealthClasses && ndviResult.aridHealthClasses.length > 0 && (
+                        <div className="rounded border border-amber-200/80 bg-amber-50/40 p-2.5 space-y-1.5">
+                          <div className="text-[11px] font-semibold text-amber-950">
+                            {t.aridHealthBreakdownTitle}
+                          </div>
+                          <div className="space-y-1">
+                            {ndviResult.aridHealthClasses.map((cls) => (
+                              <div
+                                key={cls.id}
+                                className="flex items-center justify-between gap-2 text-[10px]"
+                              >
+                                <span className="flex items-center gap-1.5 text-slate-700 truncate">
+                                  <span
+                                    className="w-2 h-2 rounded-xs shrink-0"
+                                    style={{ backgroundColor: cls.color }}
+                                  />
+                                  <span className="truncate">{getAridHealthClassLabel(cls.id, lang)}</span>
+                                  <span className="font-mono text-slate-400 shrink-0">({cls.range})</span>
+                                </span>
+                                <span className="font-mono tabular-nums font-semibold text-slate-900 shrink-0">
+                                  {cls.pct.toFixed(1)}% · {cls.areaHa.toFixed(1)} {t.haUnit}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                       <NdviTimeSeriesChart
                         points={ndviResult.timeSeries}
                         seasonalBaseline={ndviResult.seasonalBaseline}
@@ -866,6 +940,9 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                         scoredPixels: riskSummary.scoredPixels ?? 0,
                         vegetationMode: riskSummary.vegetationMode,
                         priorLossPixels: riskSummary.priorLossPixels,
+                        recoveredLossPixels: riskSummary.recoveredLossPixels,
+                        consecutiveDeficitYears: riskSummary.consecutiveDeficitYears,
+                        springEphemeralWarning: riskSummary.springEphemeralWarning,
                         modelVersion: riskSummary.modelVersion,
                         hasFullCovariates: !riskSummary.isRelativeFallback,
                       },
@@ -995,13 +1072,6 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
 
                         <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
                           {hotspots.map((hs) => {
-                            const causeMap: Record<HotspotCauseHint, string> = {
-                              protected_core_alert: t.causeProtectedCore,
-                              settlement_edge: t.causeSettlementEdge,
-                              cropland_pressure: t.causeCroplandPressure,
-                              moisture_stress: t.causeMoistureStress,
-                              general_risk: t.causeGeneralRisk,
-                            };
                             const isSelected = selectedHotspotId === hs.id;
                             return (
                               <button
@@ -1027,8 +1097,13 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                                     </span>
                                     <span className="text-slate-300">·</span>
                                     <span className="text-slate-600 truncate">
-                                      {causeMap[hs.causeHint]}
+                                      {getCauseHintLabel(hs.causeHint, lang)}
                                     </span>
+                                    {hs.protectedFlag === 1 && (
+                                      <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-200 text-[9px] font-mono font-bold shrink-0">
+                                        WDPA
+                                      </span>
+                                    )}
                                   </div>
                                   <div className="font-mono tabular-nums text-[10px] text-slate-500">
                                     {hs.centerLat.toFixed(4)}°N, {hs.centerLon.toFixed(4)}°E · ~{hs.estimatedAreaHa.toFixed(2)} {t.haUnit}
@@ -1186,6 +1261,7 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                     </td>
                     <td className="p-1.5 border border-slate-300">
                       {getCauseHintLabel(hs.causeHint, lang)}
+                      {hs.protectedFlag === 1 ? ' [WDPA]' : ''}
                     </td>
                   </tr>
                 ))}

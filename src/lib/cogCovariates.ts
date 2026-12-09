@@ -5,11 +5,14 @@ import {
   getCogBaseUrl,
   getCogManifestUrl,
   getOptionalHansenLossyearUrl,
+  getOptionalV3BandUrls,
   isCogCovariatesConfigured,
   OPTIONAL_HANSEN_LOSSYEAR_SPEC,
+  OPTIONAL_V3_BAND_SPECS,
   QIYALIK_SLOPE_THRESHOLD_DEG,
   UZ_COG_BBOX,
   type CogBandKey,
+  type OptionalV3BandKey,
 } from './cogConfig';
 
 export interface CogCovariateGrid {
@@ -25,11 +28,27 @@ export interface CogCovariateGrid {
   dist_settlement_m: Float32Array;
   dist_cropland_m: Float32Array;
   hansen_lossyear?: Float32Array;
+  dist_water_m?: Float32Array;
+  dist_roads_m?: Float32Array;
+  s1_vh_vv_db?: Float32Array;
+  spring_vpd_kpa?: Float32Array;
+  spring_precip_mm?: Float32Array;
   qiyalikThresholdDeg: number;
 }
 
+interface ManifestBandEntry {
+  filename?: string;
+  scale?: number;
+  nodata?: number;
+}
+
+interface CovariatesManifest {
+  bands?: Record<string, ManifestBandEntry>;
+  layers?: Record<string, unknown> | string[];
+}
+
 const tiffPromiseCache = new Map<string, Promise<GeoTIFF>>();
-const manifestOptionalBandCache = new Map<string, Promise<boolean>>();
+const manifestCache = new Map<string, Promise<CovariatesManifest | null>>();
 
 function getCachedTiff(url: string): Promise<GeoTIFF> {
   let promise = tiffPromiseCache.get(url);
@@ -43,12 +62,12 @@ function getCachedTiff(url: string): Promise<GeoTIFF> {
   return promise;
 }
 
-async function hasOptionalHansenBandInManifest(baseUrl: string): Promise<boolean> {
-  let cached = manifestOptionalBandCache.get(baseUrl);
+async function fetchCovariatesManifest(baseUrl: string): Promise<CovariatesManifest | null> {
+  let cached = manifestCache.get(baseUrl);
   if (!cached) {
     cached = (async () => {
       const manifestUrl = getCogManifestUrl(baseUrl);
-      if (!manifestUrl) return false;
+      if (!manifestUrl) return null;
       try {
         const timeoutSignal =
           typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
@@ -58,28 +77,33 @@ async function hasOptionalHansenBandInManifest(baseUrl: string): Promise<boolean
           method: 'GET',
           ...(timeoutSignal ? { signal: timeoutSignal } : {}),
         });
-        if (!res.ok) return false;
-        const json = (await res.json()) as {
-          bands?: Record<string, unknown>;
-          layers?: Record<string, unknown> | string[];
-        };
-        if (json?.bands && typeof json.bands === 'object' && 'hansen_lossyear' in json.bands) {
-          return true;
-        }
-        if (Array.isArray(json?.layers)) {
-          return json.layers.includes('hansen_lossyear') || json.layers.includes(OPTIONAL_HANSEN_LOSSYEAR_SPEC.filename);
-        }
-        if (json?.layers && typeof json.layers === 'object' && 'hansen_lossyear' in json.layers) {
-          return true;
-        }
-        return false;
+        if (!res.ok) return null;
+        return (await res.json()) as CovariatesManifest;
       } catch {
-        return false;
+        return null;
       }
     })();
-    manifestOptionalBandCache.set(baseUrl, cached);
+    manifestCache.set(baseUrl, cached);
   }
   return cached;
+}
+
+function manifestHasBand(
+  manifest: CovariatesManifest | null,
+  bandKey: string,
+  filename: string
+): boolean {
+  if (!manifest) return false;
+  if (manifest.bands && typeof manifest.bands === 'object' && bandKey in manifest.bands) {
+    return true;
+  }
+  if (Array.isArray(manifest.layers)) {
+    return manifest.layers.includes(bandKey) || manifest.layers.includes(filename);
+  }
+  if (manifest.layers && typeof manifest.layers === 'object' && bandKey in manifest.layers) {
+    return true;
+  }
+  return false;
 }
 
 export function intersectsUzCogCoverage(bbox: [number, number, number, number]): boolean {
@@ -91,13 +115,19 @@ export function intersectsUzCogCoverage(bbox: [number, number, number, number]):
 function normalizeBandArray(
   raw: ArrayLike<number>,
   nodata: number,
-  expectedLength: number
+  expectedLength: number,
+  scale = 1
 ): Float32Array {
   const out = new Float32Array(expectedLength);
   const len = Math.min(expectedLength, raw.length);
+  const hasScale = Number.isFinite(scale) && scale !== 1;
   for (let i = 0; i < len; i++) {
     const v = Number(raw[i]);
-    out[i] = Number.isFinite(v) && v !== nodata ? v : Number.NaN;
+    if (Number.isFinite(v) && v !== nodata) {
+      out[i] = hasScale ? v * scale : v;
+    } else {
+      out[i] = Number.NaN;
+    }
   }
   for (let i = len; i < expectedLength; i++) {
     out[i] = Number.NaN;
@@ -110,7 +140,8 @@ async function readCogBandRaster(
   bbox: [number, number, number, number],
   width: number,
   height: number,
-  nodata: number
+  nodata: number,
+  resampleMethod: 'nearest' | 'bilinear' = 'nearest'
 ): Promise<ArrayLike<number>> {
   const tiff = await getCachedTiff(url);
   const firstImage = await tiff.getImage(0);
@@ -135,10 +166,10 @@ async function readCogBandRaster(
   const imgW = usedImage.getWidth();
   const imgH = usedImage.getHeight();
 
-  const rawX0 = Math.round((bbox[0] - oX) / imageResX);
-  const rawX1 = Math.round((bbox[2] - oX) / imageResX);
-  const rawY0 = Math.round((bbox[1] - oY) / imageResY);
-  const rawY1 = Math.round((bbox[3] - oY) / imageResY);
+  const rawX0 = Math.floor((bbox[0] - oX) / imageResX);
+  const rawX1 = Math.ceil((bbox[2] - oX) / imageResX);
+  const rawY0 = Math.floor((bbox[1] - oY) / imageResY);
+  const rawY1 = Math.ceil((bbox[3] - oY) / imageResY);
 
   const wX0 = Math.max(0, Math.min(imgW - 1, Math.min(rawX0, rawX1)));
   const wX1 = Math.max(wX0 + 1, Math.min(imgW, Math.max(rawX0, rawX1)));
@@ -149,7 +180,7 @@ async function readCogBandRaster(
     window: [wX0, wY0, wX1, wY1],
     width,
     height,
-    resampleMethod: 'nearest',
+    resampleMethod,
     interleave: false,
     fillValue: nodata,
   });
@@ -162,15 +193,16 @@ async function readCogBandWithRetry(
   bbox: [number, number, number, number],
   width: number,
   height: number,
-  nodata: number
+  nodata: number,
+  resampleMethod: 'nearest' | 'bilinear' = 'nearest'
 ): Promise<ArrayLike<number>> {
   try {
-    return await readCogBandRaster(url, bbox, width, height, nodata);
+    return await readCogBandRaster(url, bbox, width, height, nodata, resampleMethod);
   } catch (err) {
     // Evict potentially poisoned GeoTIFF IFD cache & retry once cleanly
     tiffPromiseCache.delete(url);
     try {
-      return await readCogBandRaster(url, bbox, width, height, nodata);
+      return await readCogBandRaster(url, bbox, width, height, nodata, resampleMethod);
     } catch {
       throw err;
     }
@@ -201,6 +233,7 @@ export async function fetchCogCovariatesDetailed(
   }
   const baseUrl = getCogBaseUrl();
   const urls = getCogBandUrls(baseUrl);
+  const optionalV3Urls = getOptionalV3BandUrls(baseUrl);
   if (!urls) {
     return { status: 'error', message: 'R2 COG band URLs unavailable' };
   }
@@ -211,40 +244,96 @@ export async function fetchCogCovariatesDetailed(
 
   const expectedLength = width * height;
   const bandKeys = Object.keys(COG_BAND_SPECS) as CogBandKey[];
+  const v3Keys = Object.keys(OPTIONAL_V3_BAND_SPECS) as OptionalV3BandKey[];
   const hansenLossUrl = getOptionalHansenLossyearUrl(baseUrl);
 
   let entries: (readonly [CogBandKey, Float32Array])[];
   let hansenLossArr: Float32Array | undefined;
+  const optionalV3Arrays: Partial<Record<OptionalV3BandKey, Float32Array>> = {};
+
   try {
-    const [coreEntries, hasHansen] = await Promise.all([
+    const [coreEntries, manifest] = await Promise.all([
       Promise.all(
         bandKeys.map(async (key) => {
           const spec = COG_BAND_SPECS[key];
-          const bandData = await readCogBandWithRetry(urls[key], bbox, width, height, spec.nodata);
+          const bandData = await readCogBandWithRetry(
+            urls[key],
+            bbox,
+            width,
+            height,
+            spec.nodata,
+            spec.resampleMethod ?? 'nearest'
+          );
           return [key, normalizeBandArray(bandData, spec.nodata, expectedLength)] as const;
         })
       ),
-      hansenLossUrl ? hasOptionalHansenBandInManifest(baseUrl) : Promise.resolve(false),
+      fetchCovariatesManifest(baseUrl),
     ]);
     entries = coreEntries;
 
-    if (hasHansen && hansenLossUrl && !signal?.aborted) {
-      try {
-        const rawLoss = await readCogBandWithRetry(
+    const optionalFetches: Promise<void>[] = [];
+    if (
+      hansenLossUrl &&
+      manifestHasBand(manifest, 'hansen_lossyear', OPTIONAL_HANSEN_LOSSYEAR_SPEC.filename) &&
+      !signal?.aborted
+    ) {
+      optionalFetches.push(
+        readCogBandWithRetry(
           hansenLossUrl,
           bbox,
           width,
           height,
-          OPTIONAL_HANSEN_LOSSYEAR_SPEC.nodata
-        );
-        hansenLossArr = normalizeBandArray(
-          rawLoss,
           OPTIONAL_HANSEN_LOSSYEAR_SPEC.nodata,
-          expectedLength
+          'nearest'
+        )
+          .then((rawLoss) => {
+            hansenLossArr = normalizeBandArray(
+              rawLoss,
+              OPTIONAL_HANSEN_LOSSYEAR_SPEC.nodata,
+              expectedLength
+            );
+          })
+          .catch(() => {
+            hansenLossArr = undefined;
+          })
+      );
+    }
+
+    if (optionalV3Urls && !signal?.aborted) {
+      for (const v3Key of v3Keys) {
+        const spec = OPTIONAL_V3_BAND_SPECS[v3Key];
+        if (!manifestHasBand(manifest, v3Key, spec.filename)) continue;
+        const manifestEntry = manifest?.bands?.[v3Key];
+        const nodata =
+          typeof manifestEntry?.nodata === 'number' ? manifestEntry.nodata : spec.nodata;
+        const scale =
+          typeof manifestEntry?.scale === 'number' ? manifestEntry.scale : spec.scale ?? 1;
+        optionalFetches.push(
+          readCogBandWithRetry(
+            optionalV3Urls[v3Key],
+            bbox,
+            width,
+            height,
+            nodata,
+            spec.resampleMethod ?? 'bilinear'
+          )
+            .then((rawBand) => {
+              optionalV3Arrays[v3Key] = normalizeBandArray(
+                rawBand,
+                nodata,
+                expectedLength,
+                scale
+              );
+            })
+            .catch(() => {
+              optionalV3Arrays[v3Key] = undefined;
+            })
         );
-      } catch {
-        hansenLossArr = undefined;
       }
+    }
+
+    if (optionalFetches.length > 0) {
+      await Promise.all(optionalFetches);
     }
   } catch (err: unknown) {
     const isAbort =
@@ -295,6 +384,15 @@ export async function fetchCogCovariatesDetailed(
       dist_settlement_m: byKey.dist_settlement_m,
       dist_cropland_m: byKey.dist_cropland_m,
       ...(hansenLossArr ? { hansen_lossyear: hansenLossArr } : {}),
+      ...(optionalV3Arrays.dist_water_m ? { dist_water_m: optionalV3Arrays.dist_water_m } : {}),
+      ...(optionalV3Arrays.dist_roads_m ? { dist_roads_m: optionalV3Arrays.dist_roads_m } : {}),
+      ...(optionalV3Arrays.s1_vh_vv_db ? { s1_vh_vv_db: optionalV3Arrays.s1_vh_vv_db } : {}),
+      ...(optionalV3Arrays.spring_vpd_kpa
+        ? { spring_vpd_kpa: optionalV3Arrays.spring_vpd_kpa }
+        : {}),
+      ...(optionalV3Arrays.spring_precip_mm
+        ? { spring_precip_mm: optionalV3Arrays.spring_precip_mm }
+        : {}),
       qiyalikThresholdDeg: QIYALIK_SLOPE_THRESHOLD_DEG,
     },
   };

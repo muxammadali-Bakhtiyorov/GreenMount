@@ -21,6 +21,7 @@ import {
 } from '../lib/fieldBrief';
 import type { LocalizedHotspot } from '../lib/hotspotClusters';
 import {
+  getAridHealthClassLabel,
   getCauseHintLabel,
   getNdviClassLabel,
   translations,
@@ -295,7 +296,8 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
     ).addTo(map);
 
     const isVegEligible =
-      ndviResult?.status === 'ok' && determineVegetationMode(ndviResult.stats.mean) !== 'bare';
+      ndviResult?.status === 'ok' &&
+      determineVegetationMode(ndviResult.stats.mean, ndviResult.msavi2Stats?.mean) !== 'bare';
     if (isVegEligible && clientMlResult) {
       const clientImg = buildClientMlRiskImage(clientMlResult, 'cell_tier', activeShape);
       if (clientImg) {
@@ -709,6 +711,9 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                     scoredPixels: clientMlResult.scoredPixels,
                     vegetationMode: clientMlResult.vegetationMode,
                     priorLossPixels: clientMlResult.priorLossPixels,
+                    recoveredLossPixels: clientMlResult.recoveredLossPixels,
+                    consecutiveDeficitYears: clientMlResult.consecutiveDeficitYears,
+                    springEphemeralWarning: clientMlResult.springEphemeralWarning,
                     modelVersion: clientMlResult.modelVersion,
                     hasFullCovariates: !clientMlResult.isRelativeFallback,
                   },
@@ -964,9 +969,39 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                   </div>
                 )}
 
+                {ndviResult.msavi2Stats && (
+                  <div className="p-3 rounded bg-slate-50 border border-slate-200 text-xs flex flex-wrap items-center justify-between gap-2 font-mono tabular-nums">
+                    <span className="font-sans font-semibold text-slate-900">
+                      {t.msavi2Label}
+                    </span>
+                    <span className="text-slate-700">
+                      {t.mean}: <strong>{ndviResult.msavi2Stats.mean.toFixed(3)}</strong> ·{' '}
+                      {t.median}: <strong>{ndviResult.msavi2Stats.median.toFixed(3)}</strong>
+                    </span>
+                  </div>
+                )}
+
+                {(ndviResult.droughtAnalysis?.springEphemeralRisk ||
+                  ndviResult.seasonalBaseline?.springEphemeralWindow) && (
+                  <div
+                    role="note"
+                    className="p-3 rounded bg-amber-50 border border-amber-200 text-xs text-amber-950 flex items-start gap-2.5 leading-relaxed"
+                  >
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <div className="font-semibold">{t.springEphemeralWarningTitle}</div>
+                      <p className="text-amber-900/90">{t.springEphemeralWarningBody}</p>
+                    </div>
+                  </div>
+                )}
+
                 {ndviResult.seasonalBaseline && (() => {
                   const sb = ndviResult.seasonalBaseline;
                   const anom = sb.ndviAnomalyVsNorm;
+                  const lagYears =
+                    ndviResult.droughtAnalysis?.consecutiveDeficitYears ??
+                    sb.consecutiveDeficitYears ??
+                    0;
                   return (
                     <div className="p-3.5 rounded bg-slate-50 border border-slate-200 text-xs flex flex-wrap items-center justify-between gap-3 font-mono tabular-nums">
                       <span className="font-sans font-semibold text-slate-900">
@@ -996,10 +1031,43 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                             {sb.ndviTrendPerYear.toFixed(3)}{t.perYrSuffix}
                           </span>
                         )}
+                        {lagYears >= 2 && (
+                          <span className="text-amber-800 font-semibold">
+                            {t.droughtLagLabel}: {lagYears}
+                          </span>
+                        )}
                       </div>
                     </div>
                   );
                 })()}
+
+                {ndviResult.aridHealthClasses && ndviResult.aridHealthClasses.length > 0 && (
+                  <div className="p-3.5 rounded bg-amber-50/40 border border-amber-200 text-xs space-y-2">
+                    <div className="font-semibold text-amber-950">{t.aridHealthBreakdownTitle}</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                      {ndviResult.aridHealthClasses.map((cls) => (
+                        <div
+                          key={cls.id}
+                          className="p-2.5 rounded border border-amber-200/80 bg-white space-y-0.5"
+                        >
+                          <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-800">
+                            <span
+                              className="w-2.5 h-2.5 rounded-xs shrink-0"
+                              style={{ backgroundColor: cls.color }}
+                            />
+                            <span className="truncate">{getAridHealthClassLabel(cls.id, lang)}</span>
+                          </div>
+                          <div className="flex items-center justify-between font-mono tabular-nums text-[11px] text-slate-600">
+                            <span>{cls.range}</span>
+                            <strong className="text-slate-900">
+                              {cls.pct.toFixed(1)}% ({cls.areaHa.toFixed(1)} {t.haUnit})
+                            </strong>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                   <div>
@@ -1095,7 +1163,8 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
               </div>
             ) : ndviResult?.status === 'empty' ||
               (ndviResult?.status === 'ok' &&
-                determineVegetationMode(ndviResult.stats.mean) === 'bare') ? (
+                determineVegetationMode(ndviResult.stats.mean, ndviResult.msavi2Stats?.mean) ===
+                  'bare') ? (
               <div className="p-3 rounded bg-amber-50 border border-amber-200 text-xs text-amber-950 font-medium">
                 {t.lowVegBlockedMsg}
               </div>
@@ -1447,6 +1516,7 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                       </td>
                       <td className="p-1.5 border border-slate-300">
                         {getCauseHintLabel(hs.causeHint, lang)}
+                        {hs.protectedFlag === 1 ? ' [WDPA]' : ''}
                       </td>
                     </tr>
                   ))}

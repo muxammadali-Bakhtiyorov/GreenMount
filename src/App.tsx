@@ -381,7 +381,7 @@ export default function App() {
 
   const isShapeNdviEligible = Boolean(
     ndviResult?.status === 'ok' &&
-      determineVegetationMode(ndviResult.stats.mean) !== 'bare'
+      determineVegetationMode(ndviResult.stats.mean, ndviResult.msavi2Stats?.mean) !== 'bare'
   );
 
   const hasRegionOverlap = Boolean(
@@ -498,6 +498,9 @@ export default function App() {
         tierCounts: clientMlResult.tierCounts,
         vegetationMode: clientMlResult.vegetationMode,
         priorLossPixels: clientMlResult.priorLossPixels,
+        recoveredLossPixels: clientMlResult.recoveredLossPixels,
+        consecutiveDeficitYears: clientMlResult.consecutiveDeficitYears,
+        springEphemeralWarning: clientMlResult.springEphemeralWarning,
         modelVersion: clientMlResult.modelVersion,
       };
     }

@@ -35,6 +35,15 @@ export interface NdviVegClassStat {
   pct: number;
 }
 
+export interface AridVegHealthClassStat {
+  id: 'severely_degraded' | 'moderately_degraded' | 'low_degraded_sparse' | 'healthy_dense_arid';
+  range: string;
+  color: string;
+  pixelCount: number;
+  areaHa: number;
+  pct: number;
+}
+
 export interface SeasonalBaselineStats {
   yearsUsed: number[];
   monthsWindow: string;
@@ -44,6 +53,9 @@ export interface SeasonalBaselineStats {
   ndviAnomalyVsNorm?: number;
   ndmiAnomalyVsNorm?: number;
   ndviTrendPerYear?: number;
+  consecutiveDeficitYears?: number;
+  priorYearAnomalies?: Array<{ year: number; meanNdvi: number; anomalyVsMedian: number }>;
+  springEphemeralWindow?: boolean;
 }
 
 export interface NdviDroughtAnalysis {
@@ -57,6 +69,9 @@ export interface NdviDroughtAnalysis {
   meanNdmiDiff?: number;
   seasonalNormDiff?: number;
   ndmiNormDiff?: number;
+  isAridRegime?: boolean;
+  consecutiveDeficitYears?: number;
+  springEphemeralRisk?: boolean;
 }
 
 export interface NdviAnalyzeResponse {
@@ -87,6 +102,11 @@ export interface NdviAnalyzeResponse {
     median: number;
     validPixels: number;
   };
+  msavi2Stats?: {
+    mean: number;
+    median: number;
+    validPixels: number;
+  };
   ndmiStats?: {
     mean: number;
     median: number;
@@ -96,6 +116,7 @@ export interface NdviAnalyzeResponse {
   droughtAnalysis?: NdviDroughtAnalysis;
   seasonalBaseline?: SeasonalBaselineStats;
   classes: NdviVegClassStat[];
+  aridHealthClasses?: AridVegHealthClassStat[];
   timeSeries: NdviTimePoint[];
   change?: {
     baselineYear: number;
@@ -109,6 +130,7 @@ export interface NdviAnalyzeResponse {
     height: number;
     bbox: [number, number, number, number];
     ndvi: (number | null)[];
+    msavi2?: (number | null)[];
     ndmi?: (number | null)[];
     diff?: (number | null)[];
   };
@@ -352,6 +374,16 @@ function clampDateForYear(year: number, mmdd: string): string {
   return `${year}-${String(mm || 1).padStart(2, '0')}-${String(safeDay).padStart(2, '0')}`;
 }
 
+function isSpringEphemeralWindow(startMmDd: string, endMmDd: string): boolean {
+  const sMon = Number(startMmDd.slice(0, 2));
+  const eMon = Number(endMmDd.slice(0, 2));
+  if (!Number.isFinite(sMon) || !Number.isFinite(eMon)) return false;
+  if (startMmDd <= endMmDd) {
+    return sMon <= 5 && eMon >= 3;
+  }
+  return eMon >= 3 || sMon <= 5;
+}
+
 async function computeSeasonalBaseline(
   bbox: [number, number, number, number],
   ring: [number, number][],
@@ -364,6 +396,7 @@ async function computeSeasonalBaseline(
   const startMmDd = /^\d{4}-\d{2}-\d{2}$/.test(startDate) ? startDate.slice(5) : '03-01';
   const endMmDd = /^\d{4}-\d{2}-\d{2}$/.test(endDate) ? endDate.slice(5) : '04-30';
   const wrapsYear = startMmDd > endMmDd;
+  const springEphemeralWindow = isSpringEphemeralWindow(startMmDd, endMmDd);
 
   const sW = Math.max(8, Math.min(gridW, 48));
   const sH = Math.max(8, Math.min(gridH, 48));
@@ -379,7 +412,20 @@ async function computeSeasonalBaseline(
     }
   }
 
-  const candidateYears = [2021, 2022, 2023, 2024, 2025];
+  // Strictly exclude queried year from its own historical norm (up to 5 preceding Sentinel-2 years)
+  const queryYear = Number(endDate.slice(0, 4)) || 2025;
+  const candidateYears: number[] = [];
+  for (let y = Math.max(2017, queryYear - 5); y < queryYear; y++) {
+    candidateYears.push(y);
+  }
+  if (candidateYears.length < 3) {
+    for (const fallbackYr of [2019, 2020, 2021, 2022, 2023, 2024]) {
+      if (fallbackYr !== queryYear && !candidateYears.includes(fallbackYr) && candidateYears.length < 5) {
+        candidateYears.push(fallbackYr);
+      }
+    }
+    candidateYears.sort((a, b) => a - b);
+  }
   const seasonalCloudCap = Math.max(maxCloud, 30);
 
   const perYearResults = await Promise.all(
@@ -470,6 +516,22 @@ async function computeSeasonalBaseline(
     }
   }
 
+  const sortedYears = [...perYearMeans].sort((a, b) => a.yr - b.yr);
+  const priorYearAnomalies = sortedYears.map((pt) => ({
+    year: pt.yr,
+    meanNdvi: Number(pt.mean.toFixed(4)),
+    anomalyVsMedian: Number((pt.mean - ndviSummary.median).toFixed(4)),
+  }));
+  let consecutiveDeficitYears = 0;
+  for (let i = sortedYears.length - 1; i >= 0; i--) {
+    const pt = sortedYears[i];
+    if (pt.mean < ndviSummary.median - 0.02 || pt.mean < ndviSummary.p25) {
+      consecutiveDeficitYears++;
+    } else {
+      break;
+    }
+  }
+
   let ndmiSummary: SeasonalBaselineStats['ndmi'];
   if (allNdmi.length >= 2) {
     allNdmi.sort((a, b) => a - b);
@@ -489,6 +551,9 @@ async function computeSeasonalBaseline(
     ndvi: ndviSummary,
     ...(ndmiSummary ? { ndmi: ndmiSummary } : {}),
     ...(ndviTrendPerYear !== undefined ? { ndviTrendPerYear } : {}),
+    consecutiveDeficitYears,
+    priorYearAnomalies,
+    springEphemeralWindow,
   };
 }
 
@@ -638,7 +703,7 @@ async function readSceneNdvi(
   bbox: [number, number, number, number],
   width: number,
   height: number
-): Promise<{ feat: StacFeature; ndvi: Float32Array; ndmi: Float32Array }> {
+): Promise<{ feat: StacFeature; ndvi: Float32Array; msavi2: Float32Array; ndmi: Float32Array }> {
   const [minLon, minLat, maxLon, maxLat] = bbox;
   const centerLon = (minLon + maxLon) / 2;
   const centerLat = (minLat + maxLat) / 2;
@@ -673,8 +738,10 @@ async function readSceneNdvi(
   const clearMask = buildSclClearMask(sclArr, width, height);
 
   const out = new Float32Array(width * height);
+  const outMsavi2 = new Float32Array(width * height);
   const outNdmi = new Float32Array(width * height);
   out.fill(Number.NaN);
+  outMsavi2.fill(Number.NaN);
   outNdmi.fill(Number.NaN);
 
   for (let i = 0; i < out.length; i++) {
@@ -689,6 +756,14 @@ async function readSceneNdvi(
       nir + red > 0
     ) {
       out[i] = Math.max(-1, Math.min(1, (nir - red) / (nir + red)));
+      const scale = red > 2 || nir > 2 ? 10000 : 1;
+      const rRef = Math.max(0, Math.min(1.5, red / scale));
+      const nRef = Math.max(0, Math.min(1.5, nir / scale));
+      const term = (2 * nRef + 1) ** 2 - 8 * (nRef - rRef);
+      if (term >= 0) {
+        const msaviVal = (2 * nRef + 1 - Math.sqrt(term)) / 2;
+        outMsavi2[i] = Math.max(-1, Math.min(1, msaviVal));
+      }
     }
     if (swirArr) {
       const swir = Number(swirArr[i]);
@@ -704,7 +779,7 @@ async function readSceneNdvi(
     }
   }
 
-  return { feat, ndvi: out, ndmi: outNdmi };
+  return { feat, ndvi: out, msavi2: outMsavi2, ndmi: outNdmi };
 }
 
 function computeSlopePer30Days(points: Array<{ date: string; val: number }>): number {
@@ -1095,29 +1170,32 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
     }
   }
 
-  // Median NDVI & NDMI composite across scenes
+  // Median NDVI, MSAVI2 & NDMI composite across scenes
   const ndviRaster: (number | null)[] = new Array(totalPixels).fill(null);
+  const msavi2Raster: (number | null)[] = new Array(totalPixels).fill(null);
   const ndmiRaster: (number | null)[] = new Array(totalPixels).fill(null);
   const validValues: number[] = [];
+  const validMsavi2Values: number[] = [];
   const validNdmiValues: number[] = [];
   const counts = [0, 0, 0, 0, 0, 0]; // Bare, Sparse, Grassland, Shrub/Crop, Dense, Very Dense
+  const aridHealthCounts = [0, 0, 0, 0]; // <0.05, 0.05-0.145, 0.145-0.246, >0.246
 
   let sum = 0;
+  let msavi2SumAll = 0;
   let ndmiSumAll = 0;
-  let vegPixelCount = 0;
-  let stressedVegCount = 0;
-  let aridVegPixelCount = 0;
-  let aridStressedVegCount = 0;
   let min = Infinity;
   let max = -Infinity;
 
   for (let i = 0; i < totalPixels; i++) {
     if (!insideMask[i]) continue;
     const vals: number[] = [];
+    const msVals: number[] = [];
     const mVals: number[] = [];
     for (const sr of sceneReadings) {
       const v = sr.ndvi[i];
       if (Number.isFinite(v)) vals.push(v);
+      const msv = sr.msavi2[i];
+      if (Number.isFinite(msv)) msVals.push(msv);
       const mv = sr.ndmi[i];
       if (Number.isFinite(mv)) mVals.push(mv);
     }
@@ -1131,20 +1209,24 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
     if (med < min) min = med;
     if (med > max) max = med;
 
+    if (msVals.length > 0) {
+      const medMs = medianOf(msVals);
+      msavi2Raster[i] = Number(medMs.toFixed(4));
+      validMsavi2Values.push(medMs);
+      msavi2SumAll += medMs;
+    }
+
     if (mVals.length > 0) {
       const medM = medianOf(mVals);
       ndmiRaster[i] = Number(medM.toFixed(4));
       validNdmiValues.push(medM);
       ndmiSumAll += medM;
-      if (med >= 0.45) {
-        vegPixelCount++;
-        if (medM < 0.0) stressedVegCount++;
-      }
-      if (med >= 0.12) {
-        aridVegPixelCount++;
-        if (medM < 0.0) aridStressedVegCount++;
-      }
     }
+
+    if (med < 0.05) aridHealthCounts[0]++;
+    else if (med < 0.145) aridHealthCounts[1]++;
+    else if (med <= 0.246) aridHealthCounts[2]++;
+    else aridHealthCounts[3]++;
 
     if (med < 0.1) counts[0]++;
     else if (med < 0.3) counts[1]++;
@@ -1194,6 +1276,10 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
   const std = Math.sqrt(sqDiff / validCount);
   const median = medianOf([...validValues]);
 
+  const hasMsavi2 = validMsavi2Values.length > 0;
+  const meanMsavi2Val = hasMsavi2 ? msavi2SumAll / validMsavi2Values.length : 0;
+  const medianMsavi2Val = hasMsavi2 ? medianOf([...validMsavi2Values]) : 0;
+
   // Scale hectare per pixel proportionally to true geodesic polygon area
   const haPerValidPixel = areaHa / Math.max(1, insideCount);
   const classDefs: Array<{
@@ -1217,12 +1303,54 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
     pct: Number(((counts[idx] / validCount) * 100).toFixed(1)),
   }));
 
+  const aridClassDefs: Array<{
+    id: AridVegHealthClassStat['id'];
+    range: string;
+    color: string;
+  }> = [
+    { id: 'severely_degraded', range: '< 0.05', color: '#991b1b' },
+    { id: 'moderately_degraded', range: '0.05–0.145', color: '#dc2626' },
+    { id: 'low_degraded_sparse', range: '0.145–0.246', color: '#ea580c' },
+    { id: 'healthy_dense_arid', range: '> 0.246', color: '#16a34a' },
+  ];
+  const aridHealthClasses: AridVegHealthClassStat[] = aridClassDefs.map((def, idx) => ({
+    ...def,
+    pixelCount: aridHealthCounts[idx],
+    areaHa: Number((aridHealthCounts[idx] * haPerValidPixel).toFixed(2)),
+    pct: Number(((aridHealthCounts[idx] / validCount) * 100).toFixed(1)),
+  }));
+
   const hasNdmi = validNdmiValues.length > 0;
   const meanNdmiVal = hasNdmi ? ndmiSumAll / validNdmiValues.length : 0;
   const medianNdmiVal = hasNdmi ? medianOf([...validNdmiValues]) : 0;
-  const isAridRegime = mean >= 0.12 && mean < 0.45;
-  const activeVegPixelCount = isAridRegime ? aridVegPixelCount : vegPixelCount;
-  const activeStressedVegCount = isAridRegime ? aridStressedVegCount : stressedVegCount;
+  const isAridRegime =
+    mean >= 0.06 && mean < 0.45 && (!hasMsavi2 || meanMsavi2Val >= 0.03);
+
+  // Calibrated SWIR stress share: in arid scrub, background soil causes negative NDMI by default,
+  // so compare against the site's 5-year NDMI p25 (or -0.08 fallback) instead of a fixed 0.0 threshold.
+  const aridNdmiStressCutoff = rawSeasonalBaseline?.ndmi
+    ? Math.min(-0.02, rawSeasonalBaseline.ndmi.p25 - 0.015)
+    : -0.08;
+  let activeVegPixelCount = 0;
+  let activeStressedVegCount = 0;
+  if (hasNdmi) {
+    for (let i = 0; i < totalPixels; i++) {
+      const nv = ndviRaster[i];
+      const mv = ndmiRaster[i];
+      if (nv === null || mv === null) continue;
+      if (isAridRegime) {
+        const msv = msavi2Raster[i];
+        const msOk = msv === null || msv >= 0.035;
+        if (nv >= 0.06 && msOk) {
+          activeVegPixelCount++;
+          if (mv < aridNdmiStressCutoff) activeStressedVegCount++;
+        }
+      } else if (nv >= 0.45) {
+        activeVegPixelCount++;
+        if (mv < 0.0) activeStressedVegCount++;
+      }
+    }
+  }
   const stressedVegPct =
     activeVegPixelCount > 0 ? (activeStressedVegCount / activeVegPixelCount) * 100 : 0;
 
@@ -1235,7 +1363,7 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
       .map((pt) => ({ date: pt.date, val: pt.meanNdmi! }))
   );
 
-  // Optional baseline comparison (NDVI + NDMI separation)
+  // Optional baseline comparison (NDVI + NDMI separation, biome-aware structural floor)
   let changeObj: NdviAnalyzeResponse['change'] | undefined;
   let diffRaster: (number | null)[] | undefined;
   let structuralLossHa: number | undefined;
@@ -1282,12 +1410,17 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
         ndmiDiffCount++;
       }
 
-      // Separate structural canopy clearing vs moisture/drought stress
-      if (diff <= -0.20 && (currVal < 0.38 || (dNdmi !== null && dNdmi <= -0.15))) {
+      // Separate structural canopy clearing vs moisture/drought stress with biome-aware floor
+      const baseIsArid = baseMed < 0.45;
+      const structuralFloor = baseIsArid ? 0.08 : 0.38;
+      const severeMoistureCollapse =
+        dNdmi !== null && dNdmi <= -0.15 && (!baseIsArid || currVal < 0.145);
+
+      if (diff <= -0.20 && (currVal < structuralFloor || severeMoistureCollapse)) {
         structuralCount++;
       } else if (
         (diff <= -0.05 && diff > -0.20 && dNdmi !== null && dNdmi <= -0.05) ||
-        (diff <= -0.20 && currVal >= 0.38 && (dNdmi === null || dNdmi > -0.15))
+        (diff <= -0.20 && currVal >= structuralFloor && !severeMoistureCollapse)
       ) {
         droughtCount++;
       }
@@ -1319,13 +1452,22 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
       ? Number((meanNdmiVal - rawSeasonalBaseline.ndmi.median).toFixed(4))
       : undefined;
 
+  const springEphemeralWindow =
+    rawSeasonalBaseline?.springEphemeralWindow ??
+    isSpringEphemeralWindow(startMmDd, endMmDd);
+
   const seasonalBaseline: SeasonalBaselineStats | undefined = rawSeasonalBaseline
     ? {
         ...rawSeasonalBaseline,
+        springEphemeralWindow,
         ...(seasonalNormDiff !== undefined ? { ndviAnomalyVsNorm: seasonalNormDiff } : {}),
         ...(ndmiNormDiff !== undefined ? { ndmiAnomalyVsNorm: ndmiNormDiff } : {}),
       }
     : undefined;
+
+  const baselineWasDense = Boolean(seasonalBaseline && seasonalBaseline.ndvi.median >= 0.45);
+  const consecutiveDeficitYears = seasonalBaseline?.consecutiveDeficitYears ?? 0;
+  const springEphemeralRisk = Boolean(isAridRegime && springEphemeralWindow);
 
   let diagnosis: DroughtDiagnosis = 'healthy_canopy';
   if (structuralLossHa !== undefined && droughtStressHa !== undefined) {
@@ -1347,19 +1489,36 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
       seasonalNormDiff <= -0.1 &&
       meanNdmiVal < 0.0
     ) {
-      diagnosis = mean < 0.35 ? 'canopy_loss_alert' : 'drought_warning';
+      if (!isAridRegime || baselineWasDense) {
+        diagnosis = mean < 0.35 ? 'canopy_loss_alert' : 'drought_warning';
+      } else {
+        diagnosis =
+          mean < 0.08 || (seasonalNormDiff <= -0.18 && (ndmiNormDiff ?? 0) <= -0.10)
+            ? 'canopy_loss_alert'
+            : 'drought_warning';
+      }
     } else if (
-      (mean >= 0.12 && meanNdmiVal < -0.05 && stressedVegPct >= 50) ||
+      (mean >= 0.06 &&
+        stressedVegPct >= 50 &&
+        meanNdmiVal < (isAridRegime ? aridNdmiStressCutoff : -0.05)) ||
       (ndmiNormDiff !== undefined && ndmiNormDiff <= -0.08 && meanNdmiVal < 0.0)
     ) {
       diagnosis = 'drought_warning';
     } else if (
-      (mean >= 0.12 && (meanNdmiVal < 0.03 || stressedVegPct >= 25 || ndmiSlopePer30d <= -0.06)) ||
-      (seasonalNormDiff !== undefined && seasonalNormDiff <= -0.05 && meanNdmiVal < 0.04)
+      (mean >= 0.06 &&
+        (stressedVegPct >= 25 ||
+          ndmiSlopePer30d <= -0.06 ||
+          (!isAridRegime && meanNdmiVal < 0.03) ||
+          (isAridRegime && meanNdmiVal < aridNdmiStressCutoff))) ||
+      (seasonalNormDiff !== undefined &&
+        seasonalNormDiff <= -0.05 &&
+        meanNdmiVal < (isAridRegime ? 0.0 : 0.04))
     ) {
       diagnosis = 'moisture_stress';
-    } else if (mean < 0.35 && meanNdmiVal < -0.08) {
+    } else if (baselineWasDense && mean < 0.35 && meanNdmiVal < -0.08) {
       diagnosis = 'canopy_loss_alert';
+    } else if (isAridRegime && meanNdmiVal < -0.12 && stressedVegPct >= 35) {
+      diagnosis = 'drought_warning';
     }
   }
 
@@ -1392,6 +1551,15 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
       median: Number(median.toFixed(3)),
       validPixels: validCount,
     },
+    ...(hasMsavi2
+      ? {
+          msavi2Stats: {
+            mean: Number(meanMsavi2Val.toFixed(3)),
+            median: Number(medianMsavi2Val.toFixed(3)),
+            validPixels: validMsavi2Values.length,
+          },
+        }
+      : {}),
     ...(hasNdmi
       ? {
           ndmiStats: {
@@ -1405,6 +1573,9 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
             ndviSlopePer30d: Number(ndviSlopePer30d.toFixed(4)),
             ndmiSlopePer30d: Number(ndmiSlopePer30d.toFixed(4)),
             moistureStressSharePct: Number(stressedVegPct.toFixed(1)),
+            isAridRegime,
+            ...(seasonalBaseline ? { consecutiveDeficitYears } : {}),
+            ...(springEphemeralRisk ? { springEphemeralRisk } : {}),
             ...(structuralLossHa !== undefined ? { structuralLossHa } : {}),
             ...(droughtStressHa !== undefined ? { droughtStressHa } : {}),
             ...(recoveryHa !== undefined ? { recoveryHa } : {}),
@@ -1416,6 +1587,7 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
       : {}),
     ...(seasonalBaseline ? { seasonalBaseline } : {}),
     classes,
+    ...(isAridRegime ? { aridHealthClasses } : {}),
     timeSeries,
     ...(changeObj ? { change: changeObj } : {}),
     raster: {
@@ -1423,6 +1595,7 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
       height,
       bbox,
       ndvi: ndviRaster,
+      ...(hasMsavi2 ? { msavi2: msavi2Raster } : {}),
       ...(hasNdmi ? { ndmi: ndmiRaster } : {}),
       ...(diffRaster ? { diff: diffRaster } : {}),
     },

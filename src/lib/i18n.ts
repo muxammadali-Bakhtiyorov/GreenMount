@@ -32,25 +32,25 @@ export const translations = {
     checkingNdviStatus: 'Checking current Sentinel-2 vegetation greenness...',
     waitingForNdvi: 'Waiting for Current NDVI vegetation check...',
     eligibleVegetated: 'Vegetated woodland/forest area (mean NDVI ≥ 0.45) — eligible for risk forecast',
-    eligibleAridSaxaul: 'Arid shrubland / saxaul zone (0.12 ≤ NDVI < 0.45) — Moisture & Arid Risk Mode active',
+    eligibleAridSaxaul: 'Arid shrubland / saxaul zone (0.06 ≤ NDVI < 0.45) — Moisture & Arid Risk Mode active',
     aridModeBadge: 'Arid / Saxaul Risk Mode',
-    aridModeTitle: 'Sparse Arid & Saxaul Vegetation Mode (0.12 ≤ NDVI < 0.45)',
+    aridModeTitle: 'Sparse Arid & Saxaul Vegetation Mode (0.06 ≤ NDVI < 0.45)',
     aridModeBody:
-      'Dense woodland thresholds (NDVI ≥ 0.45) do not fit Kyzylkum saxaul or arid scrub. Scoring weights SWIR moisture deficit (NDMI), drying slopes, and fragmented canopy edges.',
+      'Dense woodland thresholds (NDVI ≥ 0.45) do not fit Kyzylkum saxaul or arid scrub. Scoring weights SWIR moisture deficit (NDMI), MSAVI2 soil guard below NDVI 0.12, drying trends, multi-year drought lags, and a smooth edge ramp below NDVI 0.246.',
     priorLossMaskedLabel: 'Masked Hansen 2001–2024 prior loss',
     lowVegBlockedMsg:
-      'Bare ground, water, or snow (mean NDVI < 0.12) — draw over woodland, scrub, or saxaul vegetation to run risk scoring.',
+      'Bare ground, sand, water, or snow (mean NDVI < 0.06 or MSAVI2 < 0.03) — draw over woodland, scrub, or saxaul vegetation to run risk scoring.',
     outsideRegionsBlockedMsg:
       '2025→2030 ML risk forecast is running client-side across Uzbekistan.',
     clientMlSourceBadge: 'NDVI-Only Fallback (Relative Within-Area Ranking)',
     clientMlFullSourceBadge: 'Full 10-Feature Model (Nationwide 30 m R2 Covariates)',
     clientMlFullNoteTitle: 'All 10 spatial features active across Uzbekistan',
     clientMlFullNoteBody:
-      'Live Sentinel-2 NDVI is combined in-browser with 30 m terrain (elevation, slope/qiyalik ≥ 15°, aspect), ESA WorldCover, Hansen tree cover 2000, WDPA protected areas, and distances to settlements and cropland from Cloudflare R2.',
+      'Live Sentinel-2 NDVI/NDMI is combined in-browser with 30 m terrain (elevation, slope ≥ 15°, aspect), ESA WorldCover, Hansen tree cover 2000, WDPA protected areas, and distances to settlements/cropland from R2. Note: livestock grazing pressure, fuelwood uprooting, unpaved tracks, and river/groundwater drawdown are not directly observed.',
     scoringCovariatesStatus: 'Loading 30 m terrain, land-cover & distance covariates from R2...',
     clientMlDisclaimerTitle: 'NDVI-only fallback mode',
     clientMlDisclaimerBody:
-      'Only Sentinel-2 NDVI is active here — the other 9 covariates (elevation, slope, aspect, land cover, tree cover 2000, settlement/cropland distances, protected areas) use training medians. High marks the relative top 10% of vegetated pixels inside this polygon, not an absolute deforestation probability.',
+      'Only Sentinel-2 NDVI is active here — the other 9 covariates (elevation, slope, aspect, land cover, tree cover 2000, settlement/cropland distances, protected areas) use training medians. High marks the relative top 10% of vegetated pixels inside this polygon, not an absolute canopy-loss probability.',
     outsideUzR2Title: 'Outside Uzbekistan 30 m R2 coverage',
     outsideUzR2Body:
       'This polygon lies outside Uzbekistan (+30 km border buffer), so the 8 nationwide 30 m Cloudflare R2 terrain & land-cover layers have no raster data here. Only live Sentinel-2 NDVI is used; draw inside Uzbekistan to activate all 10 model features.',
@@ -224,22 +224,25 @@ export const translations = {
     scoredGridCells: 'Scored 30 m Pixels',
     meanRiskScore: 'Mean Risk Score',
     meanSlope: 'Mean Slope (Qiyalik)',
-    noVegRiskEmpty: 'Bare ground/water only (NDVI < 0.12) — no vegetated cover to score.',
+    noVegRiskEmpty: 'Bare ground/water only (NDVI < 0.06 or MSAVI2 < 0.03) — no vegetated cover to score.',
     noRiskRunYet:
       'Complete the Current NDVI analysis above to compute live 30 m vegetation loss risk scores for this drafted area.',
     guideTitle: 'Model Info & Methodology',
     guideSubtitle: 'GreenMount 2025→2030 Vegetation Loss Risk & Live Sentinel-2 NDVI',
     guideSec1Title: '01. Dataset Scope & Loss Definition (2025→2030)',
     guideSec1Body:
-      'GreenMount ranks pixels across six Uzbekistan study regions (arslanbob, baysun, charvak, chatkal_west, nuratau, tugai_amudarya) that had NOT yet lost forest by 2025, ordered by relative risk of vegetation loss over 2025→2030. Here, "loss" means an NDVI drop of ≥ 0.20, covering drought, grazing, fire, crop change, and felling — not exclusively logging. kyzylkum_saxaul is excluded from the 6-region atlas, while sparse arid/saxaul polygons (0.12 ≤ NDVI < 0.45) are supported in live map mode.',
+      'Per FAO FRA 2025 / UNECE, Uzbekistan holds 38,942 km² (8.8% of land area) of forest land—largely low-canopy saxaul, arid ridges, and net-expanding Aralkum/Kyzylkum plantations (+34.48 ha/yr)—whereas Hansen >30% tree cover captures only ~140 kha (0.31%, 0% median across our 7 training strata). GreenMount therefore tracks canopy loss and degradation (NDVI drop ≥ 0.20: drought, grazing, fire, crop change, felling) rather than global >30% clear-cutting. kyzylkum_saxaul is excluded from the static 6-region atlas, while sparse arid polygons (0.06 ≤ NDVI < 0.45 with MSAVI2 guard) run in live map mode.',
     guideSec2Title: '02. Column Definitions, Tiers & Caveats',
     guideSec2Body1:
-      'Static 1 km 6-region atlas: risk_score is an uncalibrated v1 within-region ranking index (do not compare directly across different climatic zones). Live polygon analysis (v2): isotonically calibrated 5-year probability of vegetation loss (Brier 0.232 → 0.068 on LORO-CV), while map pixel coloring & hotspots highlight the relative top 10% (p90) of vegetated pixels inside the polygon. Indicative baseline rate (indicative_loss_share) is historical only, not a forecast.',
+      'Static 1 km 6-region atlas: risk_score is an uncalibrated v1 within-region ranking index (do not compare directly across climatic zones). Live polygon analysis (v2): isotonically calibrated 5-year canopy-loss probability (Brier 0.232 → 0.068 on LORO-CV), while map coloring & hotspots highlight the relative top 10% (p90) inside the polygon. Indicative baseline rate (indicative_loss_share) is historical only, not a forecast.',
     guideSec2Body2:
-      'Held-out static atlas region (baysun): PR-AUC 0.451 vs 0.067 baseline, ROC-AUC 0.882. Live 7-region Phase 4 v2 LORO-CV: ROC-AUC 0.767, PR-AUC 0.285, Top-10% Lift 2.86×. Important: 2025→2030 scores are unverified until 2030 imagery exists.',
+      'Held-out static atlas region (baysun): PR-AUC 0.451 vs 0.067 baseline, ROC-AUC 0.882. Live 7-region Phase 4 v2 LORO-CV: ROC-AUC 0.767, PR-AUC 0.285, Top-10% Lift 2.86× (strongest in montane zaamin 0.857 / baysun 0.828; weaker in alluvial tugai_amudarya 0.668, Brier 0.556). Important: 2025→2030 scores are unverified until 2030 imagery exists.',
     guideSec3Title: '03. Live Sentinel-2 NDVI & Nationwide 30 m R2 Inference',
     guideSec3Body:
-      'In addition to the precomputed 2025→2030 1 km grid and High-tier hotspot layers across the 6 atlas regions, any drawn rectangle or polygon triggers live Sentinel-2 NDVI screening paired with 8 nationwide 30 m Cloud Optimized GeoTIFF (COG) layers streamed via HTTP Range requests from Cloudflare R2 (elevation, slope, aspect, ESA WorldCover, Hansen tree cover 2000, WDPA protected areas, settlement distance, cropland distance) so all 10 model features run directly in your browser.',
+      'Any drawn rectangle or polygon triggers live Sentinel-2 NDVI/NDMI screening paired with 8 nationwide 30 m R2 COG layers (elevation, slope, aspect, ESA WorldCover, Hansen tree cover 2000, WDPA protected areas, settlement distance, cropland distance) directly in your browser. Note: static covariates do not directly measure livestock grazing density, fuelwood/saxaul uprooting, unpaved track networks, surface mining, or river-flow drawdown.',
+    guideSec4Title: '04. Ecological Limits & v3 Research Roadmap',
+    guideSec4Body:
+      'Field-calibrated Uzbek rangeland breaks sit at NDVI < 0.05 (bare), 0.05–0.145 (moderately degraded), 0.145–0.246 (sparse/low-degraded), and > 0.246 (dense semi-arid cover); spring ephemerals (Mar–May) can also inflate NDVI relative to June–August training composites. Planned v3 upgrades: (1) biome-stratified models (montane, tugai, arid down to NDVI 0.08 on summer MSAVI2); (2) ERA5-Land VPD + CHIRPS v3 / MSWEP 0.1° spring & multi-year drought lags; (3) Sentinel-1 SAR (VV/VH/RVI with σ⁰_soil & RTC gamma0 calibration); (4) OSM unpaved tracks + JRC Global Surface Water; (5) ΔMSAVI2 + Dynamic World targets.',
     sharedMapNote:
       'Note: Both the 2025→2030 Risk Atlas and Current NDVI share the same interactive map and Sentinel-2 imagery engine.',
     allRegions: 'All Regions',
@@ -310,10 +313,23 @@ export const translations = {
       'Live v2 polygon analysis estimates isotonically calibrated 5-year vegetation loss probability (Brier 0.232 → 0.068 LORO-CV); map coloring highlights the relative top-10% (p90) inside the polygon. Static 1 km atlas scores are uncalibrated v1 within-region ranks. Loss includes clearing, drought, grazing, fire, or crop change.',
     hotspotDriverCol: 'Primary Driver',
     causeProtectedCore: 'Inside Protected Area',
-    causeSettlementEdge: 'Near settlement edge',
+    causeSettlementEdge: 'Near settlement / fuelwood & grazing halo',
     causeCroplandPressure: 'Near cropland edge',
-    causeMoistureStress: 'Low SWIR moisture',
+    causeRiparianEncroachment: 'Floodplain cropland / river-edge pressure',
+    causeMoistureStress: 'SWIR moisture deficit',
+    causeSteepSlopeRadiation: 'Steep slope / radiation stress',
+    causeAridDegradation: 'Sparse arid / saxaul degradation risk',
     causeGeneralRisk: 'Topographic / cover risk',
+    springEphemeralWarningTitle: 'Spring ephemeral flush caveat (Mar–May)',
+    springEphemeralWarningBody:
+      'Spring ephemerals and annual grasses (Mar–May) temporarily elevate Sentinel-2 NDVI over bright desert soils, whereas the base ML model was calibrated on June–August summer composites. Re-check summer imagery (Jun–Aug) to isolate persistent woody saxaul.',
+    droughtLagLabel: 'Prior deficit yrs',
+    msavi2Label: 'MSAVI2 (soil-adj.)',
+    aridHealthBreakdownTitle: 'Uzbek Semi-Arid Vegetation Health Classes',
+    aridHealthSeverelyDegraded: 'Severely degraded / Bare',
+    aridHealthModeratelyDegraded: 'Moderately degraded scrub',
+    aridHealthLowDegraded: 'Low-degraded sparse shrub',
+    aridHealthHealthyDense: 'Dense semi-arid cover',
     watchlistBtn: 'Watchlist',
     watchlistTitle: 'Monitored Areas (Watchlist)',
     watchlistSavedUnit: 'saved areas',
@@ -333,7 +349,7 @@ export const translations = {
     ndviTrend5yrLabel: '5-yr NDVI slope',
     activeModelStatusTitle: 'Active Model Weights & Validation Caveat',
     activeModelStatusBody:
-      'Live browser scoring runs Phase 4 leak-free weights (phase4_2025_v2_leakfree) combining 2025 Sentinel-2 NDVI, NDMI, 5-yr NDVI slope, and 8 30 m R2 layers with isotonic calibration (Brier 0.232 → 0.068; 7-region LORO-CV ROC-AUC 0.767, PR-AUC 0.285, Top-10% Lift 2.86×). Caveats: 2025→2030 outcomes cannot be verified until 2030 imagery exists; arid/saxaul mode (0.12 ≤ NDVI < 0.45) extrapolates below the 0.45 training domain and requires field verification; the static 6-region 1 km atlas uses uncalibrated v1 within-region ranking weights.',
+      'Live browser scoring runs Phase 4 leak-free weights (phase4_2025_v2_leakfree) combining 2025 Sentinel-2 NDVI, NDMI, 5-yr NDVI slope, and 8 30 m R2 layers with isotonic calibration (Brier 0.232 → 0.068; 7-region LORO-CV ROC-AUC 0.767, PR-AUC 0.285, Top-10% Lift 2.86×). Caveats: 2025→2030 outcomes are unverified until 2030 imagery exists; arid/saxaul mode (0.06 ≤ NDVI < 0.45) extrapolates below the 0.45 training floor; tugai_amudarya shows lower LORO-CV skill (0.668) than montane zones; and static covariates omit livestock grazing, fuelwood uprooting, unpaved roads, and groundwater drawdown.',
     legendMeanRisk: 'Mean Risk',
     legendMedianRisk: 'Median Risk',
     legendIndicativeBaseline: 'Indicative Baseline',
@@ -458,25 +474,25 @@ export const translations = {
     checkingNdviStatus: 'Проверяем актуальный индекс NDVI по снимкам Sentinel-2...',
     waitingForNdvi: 'Ожидание завершения проверки текущего NDVI...',
     eligibleVegetated: 'Лесной/кустарниковый покров достаточен (средний NDVI ≥ 0.45) — прогноз активен',
-    eligibleAridSaxaul: 'Аридный/саксауловый режим (0.12 ≤ NDVI < 0.45) — учёт влаги NDMI и кромки',
+    eligibleAridSaxaul: 'Аридный/саксауловый режим (0.06 ≤ NDVI < 0.45) — учёт влаги NDMI, MSAVI2 и кромки',
     aridModeBadge: 'Аридный / Саксаул режим',
-    aridModeTitle: 'Режим разреженной аридной растительности (0.12 ≤ NDVI < 0.45)',
+    aridModeTitle: 'Режим разреженной аридной растительности (0.06 ≤ NDVI < 0.45)',
     aridModeBody:
-      'Порог плотного леса (NDVI ≥ 0.45) не подходит для саксаульников Кызылкумов и пустынных редколесий. Оценка опирается на дефицит влаги SWIR (NDMI), отрицательный тренд и разреженность покрова.',
+      'Порог плотного леса (NDVI ≥ 0.45) не подходит для саксаульников Кызылкумов и пустынных редколесий. Оценка опирается на дефицит влаги SWIR (NDMI), фильтр почвы MSAVI2 ниже NDVI 0.12, многолетний лаг засухи и плавное усиление от кромки NDVI 0.246.',
     priorLossMaskedLabel: 'Исключено прошлых потерь Hansen (2001–2024)',
     lowVegBlockedMsg:
-      'Оголённый грунт, вода или снег (средний NDVI < 0.12) — выделите участок с древесной или кустарниковой растительностью.',
+      'Оголённый грунт, песок, вода или снег (NDVI < 0.06 или MSAVI2 < 0.03) — выделите участок с древесной или кустарниковой растительностью.',
     outsideRegionsBlockedMsg:
       'ML-прогноз риска на 2025→2030 гг. выполняется в браузере по всему Узбекистану.',
     clientMlSourceBadge: 'Режим только NDVI (относительный рейтинг)',
     clientMlFullSourceBadge: 'Полная 10-признаковая модель (30 м R2-слои)',
     clientMlFullNoteTitle: 'Активны все 10 пространственных признаков по Узбекистану',
     clientMlFullNoteBody:
-      'Актуальный Sentinel-2 NDVI объединяется в браузере с 30 м слоями Cloudflare R2: рельеф (высота, уклон/qiyalik ≥ 15°, экспозиция), ESA WorldCover, Hansen treecover2000, ООПТ WDPA и расстояния до поселений и пашен.',
+      'Актуальный Sentinel-2 NDVI/NDMI объединяется в браузере с 30 м слоями R2: рельеф (высота, уклон ≥ 15°, экспозиция), ESA WorldCover, Hansen treecover2000, ООПТ WDPA и дистанции до поселений/пашен. Примечание: выпас скота, выкорчёвка на топливо, грунтовые дороги и уровень грунтовых вод не измеряются напрямую.',
     scoringCovariatesStatus: 'Загрузка 30 м слоёв рельефа, покрова и дистанций из R2...',
     clientMlDisclaimerTitle: 'Резервный режим (только NDVI)',
     clientMlDisclaimerBody:
-      'Здесь активен только Sentinel-2 NDVI — остальные 9 признаков (высота, уклон, экспозиция, покров, treecover2000, дистанции до жилья/пашни, ООПТ) заполнены медианами обучения. Класс «Высокий» отмечает относительные топ-10% очагов внутри полигона, а не абсолютную вероятность вырубки.',
+      'Здесь активен только Sentinel-2 NDVI — остальные 9 признаков (высота, уклон, экспозиция, покров, treecover2000, дистанции до жилья/пашни, ООПТ) заполнены медианами обучения. Класс «Высокий» отмечает относительные топ-10% очагов внутри полигона, а не абсолютную вероятность потери полога.',
     outsideUzR2Title: 'Вне зоны покрытия 30 м R2 (Узбекистан)',
     outsideUzR2Body:
       'Полигон выходит за пределы Узбекистана (+30 км буфер), где отсутствуют 8 национальных 30 м растров Cloudflare R2. Используется только Sentinel-2 NDVI; выделите область внутри страны для активации всех 10 признаков.',
@@ -650,22 +666,25 @@ export const translations = {
     scoredGridCells: 'Оценено 30 м пикс.',
     meanRiskScore: 'Средний балл риска',
     meanSlope: 'Средний уклон (qiyalik)',
-    noVegRiskEmpty: 'Вода или открытый грунт (NDVI < 0.12) — нет растительности для скоринга.',
+    noVegRiskEmpty: 'Вода или открытый грунт (NDVI < 0.06 или MSAVI2 < 0.03) — нет растительности для скоринга.',
     noRiskRunYet:
       'Выполните проверку текущего NDVI выше, чтобы получить 30 м оценки риска потерь на 2025→2030 гг.',
     guideTitle: 'О модели и методологии',
     guideSubtitle: 'GreenMount 2025→2030: прогноз риска потери лесов и Sentinel-2 NDVI',
     guideSec1Title: '01. Охват данных и определение потерь (2025→2030)',
     guideSec1Body:
-      'GreenMount ранжирует пиксели в 6 регионах Узбекистана (Арсланбоб, Байсун, Чарвак, Зап. Чаткал, Нурата, Тугай Амударьи), сохранившие древесный покров к 2025 году, по относительному риску деградации в 2025→2030 гг. «Потеря» — падение NDVI ≥ 0.20 (засуха, выпас, пожары, смена культур и рубки). Регион Кызылкум исключён из статического атласа, а для живых полигонов с NDVI 0.12–0.45 доступен аридный/саксауловый режим.',
+      'По данным ФАО FRA 2025 / ЕЭК ООН, лесной фонд Узбекистана составляет 38 942 км² (8,8% территории, преимущественно саксаульники, аридные редколесья и посадки в Приаралье/Кызылкуме с чистым приростом +34,48 га/год), тогда как глобальный порог Hansen (>30% сомкнутости) фиксирует лишь ~140 тыс. га (0,31%, медиана 0% в обучающей выборке). Поэтому GreenMount оценивает деградацию и потерю полога (спад NDVI ≥ 0.20: засуха, выпас, пожары, смена культур, рубки), а не только сплошные рубки. Кызылкум исключён из статического атласа, а аридный режим (0.06 ≤ NDVI < 0.45 с фильтром MSAVI2) работает в живом анализе.',
     guideSec2Title: '02. Значения колонок, классы и ограничения',
     guideSec2Body1:
-      'Статический 1 км атлас 6 регионов: risk_score — некалиброванный v1-индекс ранжирования внутри региона (нельзя напрямую сравнивать между разными климатическими зонами). Живой анализ полигона (модель v2): изотонически откалиброванная оценка 5-летней вероятности деградации (Brier 0.232 → 0.068 на LORO-CV), при этом заливка карты и очаги выделяют относительные топ-10% (p90) растительных пикселей внутри полигона. Историческая доля потерь indicative_loss_share не является прогнозом.',
+      'Статический 1 км атлас 6 регионов: risk_score — некалиброванный v1-индекс ранжирования внутри региона (нельзя напрямую сравнивать между климатическими зонами). Живой анализ полигона (v2): изотонически откалиброванная оценка 5-летней вероятности деградации полога (Brier 0.232 → 0.068 на LORO-CV), при этом заливка карты и очаги выделяют относительные топ-10% (p90) внутри полигона. Историческая доля потерь indicative_loss_share не является прогнозом.',
     guideSec2Body2:
-      'Независимый регион статического атласа (Байсун): PR-AUC 0.451 против 0.067 базы, ROC-AUC 0.882. Кросс-валидация LORO-CV модели v2 по 7 регионам: ROC-AUC 0.767, PR-AUC 0.285, Top-10% Lift 2.86×. Важно: прогнозы 2025→2030 не могут быть верифицированы до появления снимков 2030 года.',
+      'Независимый регион статического атласа (Байсун): PR-AUC 0.451 против 0.067 базы, ROC-AUC 0.882. LORO-CV модели v2 по 7 регионам: ROC-AUC 0.767, PR-AUC 0.285, Top-10% Lift 2.86× (выше всего в горах: Заамин 0.857, Байсун 0.828; ниже в пойме tugai_amudarya 0.668, Brier 0.556). Прогнозы 2025→2030 не верифицированы до появления снимков 2030 года.',
     guideSec3Title: '03. Живой Sentinel-2 NDVI и 30 м инференс по всей стране (R2 COG)',
     guideSec3Body:
-      'Помимо предрасчитанных данных по 6 регионам, любой полигон на карте запускает живой расчёт Sentinel-2 NDVI/NDMI в сочетании с 8 национальными 30 м Cloud Optimized GeoTIFF слоями Cloudflare R2 (высота, уклон, экспозиция, ESA WorldCover, Hansen treecover2000, WDPA ООПТ, дистанции до поселений и пашен) прямо в браузере.',
+      'Любой полигон на карте запускает живой расчёт Sentinel-2 NDVI/NDMI в сочетании с 8 национальными 30 м слоями R2 (высота, уклон, экспозиция, ESA WorldCover, Hansen treecover2000, ООПТ WDPA, дистанции до поселений и пашен) прямо в браузере. Важно: статичные слои не измеряют напрямую нерегулируемый выпас скота, выкорчёвку саксаула на топливо, грунтовые дороги, локальную добычу и сработку грунтовых вод.',
+    guideSec4Title: '04. Экологические границы и дорожная карта v3',
+    guideSec4Body:
+      'Эмпирические пороги деградации пастбищ и саксаульников Узбекистана: NDVI < 0.05 (оголённый), 0.05–0.145 (умеренно деградированный), 0.145–0.246 (разреженный), > 0.246 (здоровый покров); весенние эфемеры (март–май) могут завышать NDVI к летнему обучению (июнь–август). План v3: (1) биом-стратифицированные модели (горы, тугаи, саксаул от NDVI 0.08 по летнему MSAVI2); (2) весенние и многолетние лаги VPD ERA5-Land + осадки CHIRPS v3 / MSWEP 0.1°; (3) радар Sentinel-1 SAR (VV/VH/RVI с калибровкой σ⁰_soil и RTC gamma0); (4) грунтовые дороги OSM + JRC Global Surface Water; (5) ΔMSAVI2 + Dynamic World.',
     sharedMapNote:
       'Примечание: режим «Атлас риска 2025→2030» и «Текущий NDVI» используют единую карту и движок Sentinel-2.',
     allRegions: 'Все регионы',
@@ -736,10 +755,23 @@ export const translations = {
       'Живой анализ полигона (v2) оценивает изотонически откалиброванную 5-летнюю вероятность потери покрова (Brier 0.232 → 0.068 на LORO-CV); заливка карты и очаги выделяют относительные топ-10% (p90) внутри полигона. Статический 1 км атлас 6 регионов использует некалиброванный v1-индекс внутри региона. Потеря NDVI/NDMI может отражать как рубки, так и засуху, выпас, пожары или смену сельхозкультур.',
     hotspotDriverCol: 'Основной фактор',
     causeProtectedCore: 'Внутри ООПТ',
-    causeSettlementEdge: 'У границы поселений',
+    causeSettlementEdge: 'У поселений / зона выпаса и заготовки',
     causeCroplandPressure: 'У границы пашни',
-    causeMoistureStress: 'Низкая влага SWIR',
+    causeRiparianEncroachment: 'Пойменная пашня / нагрузка у русла',
+    causeMoistureStress: 'Дефицит влаги SWIR',
+    causeSteepSlopeRadiation: 'Крутой склон / радиационный стресс',
+    causeAridDegradation: 'Риск деградации разреженных аридных земель',
     causeGeneralRisk: 'Риск по рельефу / покрову',
+    springEphemeralWarningTitle: 'Поправка на весенние эфемеры (март–май)',
+    springEphemeralWarningBody:
+      'Весенние эфемеры и эфемероиды (март–май) временно завышают NDVI над светлыми пустынными почвами, тогда как базовая ML-модель обучена на летних снимках (июнь–август). Для выделения многолетнего саксаула проверьте летнее окно.',
+    droughtLagLabel: 'Лет дефицита подряд',
+    msavi2Label: 'MSAVI2 (с поправкой на почву)',
+    aridHealthBreakdownTitle: 'Состояние пастбищ и саксаульников (пороги Узбекистана)',
+    aridHealthSeverelyDegraded: 'Сильно деградированные / оголённые',
+    aridHealthModeratelyDegraded: 'Умеренно деградированные кустарники',
+    aridHealthLowDegraded: 'Слабо деградированные разреженные',
+    aridHealthHealthyDense: 'Плотный полупустынный покров',
     watchlistBtn: 'Наблюдение',
     watchlistTitle: 'Список наблюдения (Watchlist)',
     watchlistSavedUnit: 'участков',
@@ -759,7 +791,7 @@ export const translations = {
     ndviTrend5yrLabel: '5-лет. тренд NDVI',
     activeModelStatusTitle: 'Активные веса модели и статус калибровки',
     activeModelStatusBody:
-      'В браузере активна модель Phase 4 без утечки данных (phase4_2025_v2_leakfree): Sentinel-2 NDVI 2025, NDMI 2025, 5-летний тренд NDVI и 8 30 м слоёв R2 с изотонической калибровкой (Brier 0.232 → 0.068; кросс-валидация LORO-CV по 7 регионам: ROC-AUC 0.767, PR-AUC 0.285, Top-10% Lift 2.86×). Ограничения: факт 2025→2030 не может быть верифицирован до снимков 2030 года; аридный режим (0.12 ≤ NDVI < 0.45) работает вне зоны обучения (≥ 0.45) и требует выездной проверки; статический 1 км атлас 6 регионов построен на базовых некалиброванных весах v1.',
+      'В браузере активна модель Phase 4 без утечки данных (phase4_2025_v2_leakfree): Sentinel-2 NDVI 2025, NDMI 2025, 5-летний тренд NDVI и 8 30 м слоёв R2 с изотонической калибровкой (Brier 0.232 → 0.068; LORO-CV по 7 регионам: ROC-AUC 0.767, PR-AUC 0.285, Top-10% Lift 2.86×). Ограничения: факт 2025→2030 не верифицирован до снимков 2030 г.; аридный режим (0.06 ≤ NDVI < 0.45) экстраполирует за пределы обучения (≥ 0.45); в пойме tugai_amudarya качество ниже (AUC 0.668); статичные слои не учитывают выпас скота, выкорчёвку саксаула, грунтовые дороги и уровень грунтовых вод.',
     legendMeanRisk: 'Средний риск',
     legendMedianRisk: 'Медианный риск',
     legendIndicativeBaseline: 'Базовый фон',
@@ -884,20 +916,20 @@ export const translations = {
     checkingNdviStatus: "Joriy Sentinel-2 o'simlik yashilligi tekshirilmoqda...",
     waitingForNdvi: "Joriy NDVI tekshiruvi tugashini kutmoqda...",
     eligibleVegetated: "O'rmon/butazor qoplami yetarli (o'rtacha NDVI ≥ 0.45) — xavf bashorati faol",
-    eligibleAridSaxaul: "Arid / saksovul zonasi (0.12 ≤ NDVI < 0.45) — namlik va chekka xavfi rejimi faol",
+    eligibleAridSaxaul: "Arid / saksovul zonasi (0.06 ≤ NDVI < 0.45) — namlik, MSAVI2 va chekka xavfi rejimi faol",
     aridModeBadge: 'Arid / Saksovul Rejimi',
-    aridModeTitle: "Siyrak Arid va Saksovul O'simlik Rejimi (0.12 ≤ NDVI < 0.45)",
+    aridModeTitle: "Siyrak Arid va Saksovul O'simlik Rejimi (0.06 ≤ NDVI < 0.45)",
     aridModeBody:
-      "Zich o'rmon chegarasi (NDVI ≥ 0.45) Qizilqum saksovulzorlari va cho'l butazorlariga mos kelmaydi. Baholash SWIR namlik tanqisligi (NDMI), pasayish trendi va siyrak chekka vaznlariga tayanadi.",
+      "Zich o'rmon chegarasi (NDVI ≥ 0.45) Qizilqum saksovulzorlari va cho'l butazorlariga mos kelmaydi. Baholash SWIR namlik tanqisligi (NDMI), NDVI 0.12 ostidagi MSAVI2 tuproq filtri, ko'p yillik qurg'oqchilik lagi va 0.246 chekkasiga asoslanadi.",
     priorLossMaskedLabel: "Ajratilgan Hansen 2001–2024 eski yo'qotishlar",
     lowVegBlockedMsg:
-      "Ochiq yer, suv yoki qor (o'rtacha NDVI < 0.12) — xavf bashorati uchun o'rmon, butazor yoki saksovul hududini belgilang.",
+      "Ochiq yer, qum, suv yoki qor (NDVI < 0.06 yoki MSAVI2 < 0.03) — xavf bashorati uchun o'rmon, butazor yoki saksovul hududini belgilang.",
     outsideRegionsBlockedMsg: "2025→2030 ML xavf bashorati O'zbekiston bo'ylab brauzerda ishlamoqda.",
     clientMlSourceBadge: "Faqat NDVI Rejimi (Hudud Ichidagi Nisbiy Reyting)",
     clientMlFullSourceBadge: "To'liq 10 Belgili Model (30 m R2 Fazoviy Qatlamlar)",
     clientMlFullNoteTitle: "O'zbekiston bo'ylab barcha 10 ta belgi faol",
     clientMlFullNoteBody:
-      "Jonli Sentinel-2 NDVI brauzerda Cloudflare R2 dagi 30 m relyef (balandlik, qiyalik ≥ 15°, ekspozitsiya), ESA WorldCover, Hansen tree cover 2000, WDPA muhofaza hududlari hamda aholi punkti va ekinzorlargacha masofalar bilan birlashtiriladi.",
+      "Jonli Sentinel-2 NDVI/NDMI brauzerda 30 m R2 relyef (balandlik, qiyalik ≥ 15°, ekspozitsiya), ESA WorldCover, Hansen treecover2000, WDPA va aholi punkti/ekinzor masofalari bilan birlashtiriladi. Eslatma: chorva boqish, o'tin kovlash, tuproq yo'llar va yerosti suvi pasayishi bevosita o'lchanmaydi.",
     scoringCovariatesStatus: "R2 dan 30 m relyef va yer qoplami qatlamlari yuklanmoqda...",
     clientMlDisclaimerTitle: 'Faqat NDVI rejimi (zaxira)',
     clientMlDisclaimerBody:
@@ -1077,22 +1109,25 @@ export const translations = {
     scoredGridCells: 'Baholangan 30 m Piksel',
     meanRiskScore: "O'rtacha Xavf Balli",
     meanSlope: "O'rtacha Qiyalik",
-    noVegRiskEmpty: "Ochiq yer yoki suv (NDVI < 0.12) — baholash uchun o'simlik qoplami yo'q.",
+    noVegRiskEmpty: "Ochiq yer yoki suv (NDVI < 0.06 yoki MSAVI2 < 0.03) — baholash uchun o'simlik qoplami yo'q.",
     noRiskRunYet:
       "Ushbu hudud uchun 30 m xavf baholarini olish uchun yuqoridagi Joriy NDVI tahlilini ishga tushiring.",
     guideTitle: "Model Ma'lumoti va Metodologiya",
     guideSubtitle: "GreenMount 2025→2030 O'simlik Yo'qotish Xavfi va Jonli NDVI",
     guideSec1Title: "01. Ma'lumotlar Qamrovi va Yo'qotish Ta'rifi (2025→2030)",
     guideSec1Body:
-      "GreenMount O'zbekistonning 6 ta tadqiqot hududi (arslanbob, baysun, charvak, chatkal_west, nuratau, tugai_amudarya) bo'yicha 2025-yilgacha o'rmon yo'qotilmagan piksellarni 2025→2030 davridagi nisbiy xavf bo'yicha tartiblaydi. \"Yo'qotish\" NDVI ning ≥ 0.20 ga pasayishini anglatadi (qurg'oqchilik, yaylov, yong'in, ekin almashinuvi va kesish). kyzylkum_saxaul statik atlasdan chiqarilgan, ammo jonli xaritada 0.12–0.45 arid/saksovul rejimi ishlaydi.",
+      "FAO FRA 2025 / UNECE ma'lumotlariga ko'ra, O'zbekiston o'rmon fondi 38 942 km² ni (hududning 8.8%, asosan saksovulzorlar, tog' siyrak o'rmonlari va Orolbo'yi/Qizilqum ekishlari, yillik sof o'sish +34.48 ga/yil) tashkil etadi; Hansen >30% daraxt qoplami esa atigi ~140 ming ga (0.31%, o'quv tanlanmada mediana 0%) ni ko'rsatadi. Shu bois GreenMount qoplam degradatsiyasi va yo'qotishini (NDVI ≥ 0.20 pasayishi: qurg'oqchilik, yaylov, yong'in, ekin almashinuvi, kesish) baholaydi. kyzylkum_saxaul statik atlasdan chiqarilgan, jonli xaritada esa MSAVI2 filtrli 0.06–0.45 arid rejimi ishlaydi.",
     guideSec2Title: '02. Ustunlar, Darajalar va Cheklovlar',
     guideSec2Body1:
-      "Statik 1 km 6 hududli atlas: risk_score — kalibrlanmagan v1 hudud ichidagi reyting indeksi (turli iqlim zonalari orasida to'g'ridan-to'g'ri solishtirmang). Jonli poligon tahlili (v2): izotonik kalibrlangan 5 yillik o'simlik yo'qotish ehtimoli (Brier 0.232 → 0.068 LORO-CV da), xarita bo'yoqlari va o'choqlar esa poligon ichidagi nisbiy top-10% (p90) ni ko'rsatadi. indicative_loss_share faqat tarixiy ko'rsatkich bo'lib, prognoz emas.",
+      "Statik 1 km 6 hududli atlas: risk_score — kalibrlanmagan v1 hudud ichidagi reyting indeksi (turli iqlim zonalari orasida solishtirmang). Jonli poligon tahlili (v2): izotonik kalibrlangan 5 yillik qoplam yo'qotish ehtimoli (Brier 0.232 → 0.068 LORO-CV da), xarita bo'yoqlari esa poligon ichidagi nisbiy top-10% (p90) ni ko'rsatadi. indicative_loss_share faqat tarixiy ko'rsatkich bo'lib, prognoz emas.",
     guideSec2Body2:
-      "Statik atlasning sinov hududi (baysun): PR-AUC 0.451 (0.067 bazaga nisbatan), ROC-AUC 0.882. Jonli 7 hududli Phase 4 v2 LORO-CV: ROC-AUC 0.767, PR-AUC 0.285, Top-10% Lift 2.86×. Muhim: 2025→2030 ballari 2030-yilgi tasvirlar chiqmaguncha tasdiqlanmagan.",
+      "Statik atlasning sinov hududi (baysun): PR-AUC 0.451 (0.067 bazaga nisbatan), ROC-AUC 0.882. Jonli 7 hududli Phase 4 v2 LORO-CV: ROC-AUC 0.767, PR-AUC 0.285, Top-10% Lift 2.86× (tog'li zaamin 0.857 / baysun 0.828 da yuqori; tugai_amudarya da pastroq 0.668, Brier 0.556). 2025→2030 ballari 2030-yilgi tasvirlar chiqmaguncha tasdiqlanmagan.",
     guideSec3Title: "03. Jonli Sentinel-2 NDVI va O'zbekiston Bo'ylab 30 m R2 Modeli",
     guideSec3Body:
-      "6 ta hududdagi tayyor 2025→2030 1 km tarmoq va Yuqori xavf qatlamlaridan tashqari, istalgan to'rtburchak yoki ko'pburchak chizib jonli Sentinel-2 NDVI tahlilini ishga tushirishingiz mumkin. Natijalar Cloudflare R2 dagi 8 ta 30 m Cloud Optimized GeoTIFF (COG) qatlamlari (balandlik, qiyalik, ekspozitsiya, ESA WorldCover, treecover2000, WDPA, aholi punkti va ekinzor masofalari) bilan birlashtirilib, barcha 10 ta belgi to'g'ridan-to'g'ri brauzerda hisoblanadi.",
+      "Istalgan to'rtburchak yoki ko'pburchak jonli Sentinel-2 NDVI/NDMI tahlilini Cloudflare R2 dagi 8 ta 30 m qatlam (balandlik, qiyalik, ekspozitsiya, ESA WorldCover, treecover2000, WDPA, aholi punkti va ekinzor masofalari) bilan brauzerda birlashtiradi. Eslatma: statik qatlamlar tartibsiz chorva boqish, o'tin/saksovul kovlash, tuproq yo'llar tarmog'i, kichik konchilik va daryo/yerosti suv sathining pasayishini bevosita o'lchamaydi.",
+    guideSec4Title: "04. Ekologik Cheklovlar va v3 Tadqiqot Rejasi",
+    guideSec4Body:
+      "O'zbekiston yaylov va saksovulzorlarining dala kalibrlangan NDVI chegaralari: < 0.05 (ochiq yer), 0.05–0.145 (o'rtacha degradatsiya), 0.145–0.246 (siyrak), > 0.246 (zich yarim cho'l qoplami); bahorgi efemerlar (mart–may) yozgi (iyun–avgust) modelga nisbatan NDVI ni oshirib ko'rsatishi mumkin. v3 rejasi: (1) biom bo'yicha alohida modellar (tog', to'qay, saksovul — yozgi MSAVI2 da 0.08 dan); (2) ERA5-Land VPD + CHIRPS v3 / MSWEP 0.1° bahorgi va ko'p yillik qurg'oqchilik laglari; (3) Sentinel-1 SAR (VV/VH/RVI, σ⁰_soil va RTC gamma0); (4) OSM tuproq yo'llar + JRC Global Surface Water; (5) ΔMSAVI2 + Dynamic World.",
     sharedMapNote:
       "Eslatma: 2025→2030 Xavf Atlasi va Joriy NDVI rejimlari bir xil interaktiv xarita va Sentinel-2 dvigatelidan foydalanadi.",
     allRegions: 'Barcha Hududlar',
@@ -1163,10 +1198,23 @@ export const translations = {
       "Jonli v2 poligon tahlili izotonik kalibrlangan 5 yillik yo'qotish ehtimolini (Brier 0.232 → 0.068 LORO-CV) baholaydi; xarita bo'yoqlari esa poligon ichidagi nisbiy top-10% (p90) qismni ajratadi. Statik 1 km atlas kalibrlanmagan v1 reytingdir. Yo'qotish kesish, qurg'oqchilik, yaylov, yong'in yoki ekin almashinuvini o'z ichiga oladi.",
     hotspotDriverCol: 'Asosiy omil',
     causeProtectedCore: 'Muhofaza hududi ichida',
-    causeSettlementEdge: 'Aholi punkti chetida',
+    causeSettlementEdge: 'Aholi punkti / yaylov va o‘tin bosimi',
     causeCroplandPressure: 'Ekinzor chegarasida',
-    causeMoistureStress: 'Past SWIR namlik',
+    causeRiparianEncroachment: "To'qay / daryo bo'yi ekin bosimi",
+    causeMoistureStress: 'SWIR namlik tanqisligi',
+    causeSteepSlopeRadiation: 'Tik qiyalik / radiatsion stress',
+    causeAridDegradation: 'Siyrak arid / saksovul degradatsiyasi xavfi',
     causeGeneralRisk: 'Relyef / qoplam xavfi',
+    springEphemeralWarningTitle: 'Bahorgi efemerlar eslatmasi (mart–may)',
+    springEphemeralWarningBody:
+      "Bahorgi efemer o'tlar (mart–may) cho'l tuproqlari ustida NDVI ni vaqtincha oshiradi, asosiy ML modeli esa yozgi (iyun–avgust) tasvirlarda o'qitilgan. Doimiy saksovulni ajratish uchun yozgi tasvirlarni ham tekshiring.",
+    droughtLagLabel: 'Oldingi tanqis yillar',
+    msavi2Label: 'MSAVI2 (tuproq tuzatishli)',
+    aridHealthBreakdownTitle: "Yarim cho'l o'simlik holati sinflari (O'zbekiston)",
+    aridHealthSeverelyDegraded: 'Kuchli degradatsiya / ochiq yer',
+    aridHealthModeratelyDegraded: "O'rtacha degradatsiyali butazor",
+    aridHealthLowDegraded: 'Kam degradatsiyali siyrak buta',
+    aridHealthHealthyDense: "Zich yarim cho'l qoplami",
     watchlistBtn: 'Kuzatuv',
     watchlistTitle: "Kuzatuvdagi Hududlar (Watchlist)",
     watchlistSavedUnit: 'ta hudud',
@@ -1186,7 +1234,7 @@ export const translations = {
     ndviTrend5yrLabel: '5 yillik NDVI trendi',
     activeModelStatusTitle: 'Faol model vaznlari va kalibrlash holati',
     activeModelStatusBody:
-      "Brauzerda ma'lumot sizishisiz o'qitilgan Phase 4 modeli (phase4_2025_v2_leakfree) faol: Sentinel-2 NDVI 2025, NDMI 2025, 5 yillik NDVI trendi va 8 ta 30 m R2 qatlamlari izotonik kalibrlash bilan (Brier 0.232 → 0.068; 7 hudud bo'yicha LORO-CV: ROC-AUC 0.767, PR-AUC 0.285, Top-10% Lift 2.86×). Cheklovlar: 2025→2030 natijasi 2030-yil tasvirlari chiqmaguncha tasdiqlanmaydi; arid/saksovul rejimi (0.12 ≤ NDVI < 0.45) o'qitish chegarasidan (<0.45) tashqarida ishlaydi va dala tekshiruvini talab qiladi; 6 hududli statik 1 km atlas esa kalibrlanmagan v1 bazaviy vaznlarida qolmoqda.",
+      "Brauzerda ma'lumot sizishisiz o'qitilgan Phase 4 modeli (phase4_2025_v2_leakfree) faol: Sentinel-2 NDVI 2025, NDMI 2025, 5 yillik NDVI trendi va 8 ta 30 m R2 qatlamlari izotonik kalibrlash bilan (Brier 0.232 → 0.068; 7 hudud bo'yicha LORO-CV: ROC-AUC 0.767, PR-AUC 0.285, Top-10% Lift 2.86×). Cheklovlar: 2025→2030 natijasi 2030 tasvirlarigacha tasdiqlanmaydi; arid rejimi (0.06 ≤ NDVI < 0.45) o'qitish chegarasidan (<0.45) tashqarida ekstrapolyatsiya qiladi; tugai_amudarya da aniqlik pastroq (AUC 0.668); statik qatlamlar chorva boqish, o'tin kovlash, tuproq yo'llar va yerosti suv pasayishini hisobga olmaydi.",
     legendMeanRisk: "O'rtacha xavf",
     legendMedianRisk: 'Mediana xavf',
     legendIndicativeBaseline: 'Bazaviy fon',
@@ -1308,7 +1356,10 @@ export function getCauseHintLabel(
     | 'protected_core_alert'
     | 'settlement_edge'
     | 'cropland_pressure'
+    | 'riparian_encroachment'
     | 'moisture_stress'
+    | 'steep_slope_radiation'
+    | 'arid_degradation'
     | 'general_risk',
   lang: Language
 ): string {
@@ -1320,10 +1371,33 @@ export function getCauseHintLabel(
       return t.causeSettlementEdge;
     case 'cropland_pressure':
       return t.causeCroplandPressure;
+    case 'riparian_encroachment':
+      return t.causeRiparianEncroachment;
     case 'moisture_stress':
       return t.causeMoistureStress;
+    case 'steep_slope_radiation':
+      return t.causeSteepSlopeRadiation;
+    case 'arid_degradation':
+      return t.causeAridDegradation;
     default:
       return t.causeGeneralRisk;
+  }
+}
+
+export function getAridHealthClassLabel(
+  id: 'severely_degraded' | 'moderately_degraded' | 'low_degraded_sparse' | 'healthy_dense_arid',
+  lang: Language
+): string {
+  const t = translations[lang];
+  switch (id) {
+    case 'severely_degraded':
+      return t.aridHealthSeverelyDegraded;
+    case 'moderately_degraded':
+      return t.aridHealthModeratelyDegraded;
+    case 'low_degraded_sparse':
+      return t.aridHealthLowDegraded;
+    case 'healthy_dense_arid':
+      return t.aridHealthHealthyDense;
   }
 }
 

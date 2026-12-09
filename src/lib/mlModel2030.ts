@@ -28,16 +28,24 @@ export interface MlModelParams2030 {
     isotonic_x?: readonly number[];
     isotonic_y?: readonly number[];
   };
+  biome_models?: Partial<Record<'montane' | 'tugai' | 'arid', MlModelParams2030>>;
 }
 
 export type VegetationMode = 'forest' | 'arid_saxaul';
+export type BiomeModelKey = 'montane' | 'tugai' | 'arid';
 
 export const MIN_FOREST_PIXEL_NDVI = 0.45;
-export const MIN_ARID_PIXEL_NDVI = 0.12;
+export const MIN_ARID_PIXEL_NDVI = 0.06;
 
-export function determineVegetationMode(meanNdvi: number): VegetationMode | 'bare' {
+export function determineVegetationMode(
+  meanNdvi: number,
+  meanMsavi2?: number
+): VegetationMode | 'bare' {
   if (!Number.isFinite(meanNdvi) || meanNdvi < MIN_ARID_PIXEL_NDVI) return 'bare';
   if (meanNdvi >= MIN_FOREST_PIXEL_NDVI) return 'forest';
+  if (meanMsavi2 !== undefined && Number.isFinite(meanMsavi2) && meanMsavi2 < 0.03) {
+    return 'bare';
+  }
   return 'arid_saxaul';
 }
 
@@ -51,11 +59,17 @@ export interface PixelRowInput {
   ndvi?: number;
   ndvi2025?: number;
   ndmi2025?: number;
+  msavi2025?: number;
   ndvi_trend_5yr?: number;
   elevation?: number;
   aspect?: number;
   dist_settlement_m?: number;
   dist_cropland_m?: number;
+  dist_water_m?: number;
+  dist_roads_m?: number;
+  s1_vh_vv_db?: number;
+  spring_vpd_kpa?: number;
+  spring_precip_mm?: number;
   treecover2000?: number;
   qiyalik?: number;
   protected_flag?: number;
@@ -66,12 +80,18 @@ export interface ModelFeatureRow {
   ndvi2020: number;
   ndvi2025: number;
   ndmi2025: number;
+  msavi2025: number;
   ndvi_trend_5yr: number;
   elevation: number;
   aspect_sin: number;
   aspect_cos: number;
   dist_settlement_m: number;
   dist_cropland_m: number;
+  dist_water_m: number;
+  dist_roads_m: number;
+  s1_vh_vv_db: number;
+  spring_vpd_kpa: number;
+  spring_precip_mm: number;
   treecover2000: number;
   qiyalik: number;
   protected_flag: number;
@@ -197,17 +217,48 @@ export function pixelRow(o: PixelRowInput): ModelFeatureRow {
     ndvi2020: ndvi,
     ndvi2025: ndvi,
     ndmi2025: isNum(o.ndmi2025) ? o.ndmi2025 : NaN,
+    msavi2025: isNum(o.msavi2025) ? o.msavi2025 : NaN,
     ndvi_trend_5yr: isNum(o.ndvi_trend_5yr) ? o.ndvi_trend_5yr : NaN,
     elevation: isNum(o.elevation) ? o.elevation : NaN,
     aspect_sin: isNum(o.aspect) ? Math.sin(a) : NaN,
     aspect_cos: isNum(o.aspect) ? Math.cos(a) : NaN,
     dist_settlement_m: isNum(o.dist_settlement_m) ? o.dist_settlement_m : NaN,
     dist_cropland_m: isNum(o.dist_cropland_m) ? o.dist_cropland_m : NaN,
+    dist_water_m: isNum(o.dist_water_m) ? o.dist_water_m : NaN,
+    dist_roads_m: isNum(o.dist_roads_m) ? o.dist_roads_m : NaN,
+    s1_vh_vv_db: isNum(o.s1_vh_vv_db) ? o.s1_vh_vv_db : NaN,
+    spring_vpd_kpa: isNum(o.spring_vpd_kpa) ? o.spring_vpd_kpa : NaN,
+    spring_precip_mm: isNum(o.spring_precip_mm) ? o.spring_precip_mm : NaN,
     treecover2000: isNum(o.treecover2000) ? o.treecover2000 : NaN,
     qiyalik: isNum(o.qiyalik) ? o.qiyalik : NaN,
     protected_flag: isNum(o.protected_flag) ? o.protected_flag : NaN,
     landcover: isNum(o.landcover) ? o.landcover : NaN,
   };
+}
+
+export function classifyPixelBiome(params: {
+  vegetationMode: VegetationMode;
+  ndvi: number;
+  elevation?: number;
+  landcover?: number;
+  distWaterM?: number;
+}): BiomeModelKey {
+  const { vegetationMode, ndvi, elevation, landcover, distWaterM } = params;
+  const isLowland = Number.isFinite(elevation) && (elevation as number) < 520;
+  const nearWater =
+    (Number.isFinite(distWaterM) && (distWaterM as number) <= 2500) ||
+    landcover === 90 ||
+    (landcover === 10 && Number.isFinite(elevation) && (elevation as number) < 420);
+  if (isLowland && nearWater && ndvi >= 0.25) {
+    return 'tugai';
+  }
+  if (
+    vegetationMode === 'arid_saxaul' ||
+    (ndvi < 0.35 && (!Number.isFinite(elevation) || (elevation as number) < 700))
+  ) {
+    return 'arid';
+  }
+  return 'montane';
 }
 
 /**
@@ -258,6 +309,7 @@ export interface ClientMlRiskResult {
   scoredPixels: number;
   totalValidPixels: number;
   priorLossPixels: number;
+  recoveredLossPixels?: number;
   meanRisk: number;
   maxRisk: number;
   tierCounts: Record<RiskTier, number>;
@@ -270,6 +322,8 @@ export interface ClientMlRiskResult {
   imputedCovariates: number;
   minForestNdvi: number;
   vegetationMode: VegetationMode;
+  springEphemeralWarning?: boolean;
+  consecutiveDeficitYears?: number;
   modelVersion: string;
 }
 
@@ -279,21 +333,32 @@ export function scoreNdviRasterClientSide(
   covariates?: CogCovariateGrid | null
 ): ClientMlRiskResult | null {
   if (ndviResult.status !== 'ok') return null;
-  const { width, height, bbox, ndvi, ndmi } = ndviResult.raster;
+  const { width, height, bbox, ndvi, ndmi, msavi2 } = ndviResult.raster;
   if (width <= 0 || height <= 0 || ndvi.length === 0) return null;
 
-  const detectedMode = determineVegetationMode(ndviResult.stats.mean);
+  const detectedMode = determineVegetationMode(
+    ndviResult.stats.mean,
+    ndviResult.msavi2Stats?.mean
+  );
   if (detectedMode === 'bare') return null;
   const vegetationMode: VegetationMode = detectedMode;
   const minPixelNdvi =
     vegetationMode === 'arid_saxaul' ? MIN_ARID_PIXEL_NDVI : MIN_FOREST_PIXEL_NDVI;
 
   const activeParams = P;
-  const usesV2Spectral = activeParams.num.includes('ndmi2025');
   const isCalibrated = Boolean(
     activeParams.calibration?.preferred && activeParams.calibration.preferred !== 'none'
   );
   const ndviSlopePer30d = ndviResult.droughtAnalysis?.ndviSlopePer30d ?? 0;
+  const consecutiveDeficitYears =
+    ndviResult.droughtAnalysis?.consecutiveDeficitYears ??
+    ndviResult.seasonalBaseline?.consecutiveDeficitYears ??
+    0;
+  const springEphemeralWarning = Boolean(
+    vegetationMode === 'arid_saxaul' &&
+      (ndviResult.droughtAnalysis?.springEphemeralRisk ||
+        ndviResult.seasonalBaseline?.springEphemeralWindow)
+  );
   const currentYear = Number(ndviResult.meta.endDate.slice(0, 4)) || 2025;
   const ndviTrend5yrApprox =
     ndviResult.seasonalBaseline?.ndviTrendPerYear !== undefined
@@ -322,12 +387,14 @@ export function scoreNdviRasterClientSide(
 
   let totalValidPixels = 0;
   let priorLossPixels = 0;
+  let recoveredLossPixels = 0;
+  let calibratedPixelCount = 0;
   let sumRisk = 0;
   let minRisk = Infinity;
   let maxRisk = -Infinity;
 
   const scoreMemo = new Map<number, number>();
-  const forestEntries: Array<{ idx: number; ndvi: number; score: number }> = [];
+  const forestEntries: Array<{ idx: number; ndvi: number; score: number; calibrated: boolean }> = [];
 
   for (let i = 0; i < total; i++) {
     const val = ndvi[i];
@@ -335,17 +402,53 @@ export function scoreNdviRasterClientSide(
     totalValidPixels++;
     if (val < minPixelNdvi) continue;
 
+    // For degraded arid shrublands in 0.06–0.12, guard against bright sandy soil background using MSAVI2
+    if (vegetationMode === 'arid_saxaul' && val < 0.12 && msavi2 && i < msavi2.length) {
+      const msv = msavi2[i];
+      if (msv !== null && msv !== undefined && Number.isFinite(msv) && msv < 0.035) {
+        continue;
+      }
+    }
+
     if (hasHansenLoss && covariates?.hansen_lossyear) {
       const lossYear = covariates.hansen_lossyear[i];
       if (Number.isFinite(lossYear) && lossYear >= 1 && lossYear <= 25) {
-        priorLossPixels++;
-        continue;
+        // Exempt pre-2021 events if live 2025 canopy has actively recovered (NDVI >= 0.45)
+        if (lossYear <= 20 && val >= MIN_FOREST_PIXEL_NDVI) {
+          recoveredLossPixels++;
+        } else {
+          priorLossPixels++;
+          continue;
+        }
       }
     }
 
     const ndmiVal = ndmi && i < ndmi.length ? ndmi[i] : null;
     const validNdmi =
       ndmiVal !== null && ndmiVal !== undefined && Number.isFinite(ndmiVal) ? ndmiVal : NaN;
+    const msvVal = msavi2 && i < msavi2.length ? msavi2[i] : null;
+    const validMsavi2 =
+      msvVal !== null && msvVal !== undefined && Number.isFinite(msvVal) ? msvVal : NaN;
+
+    const elevVal = hasFullCovariates && covariates ? covariates.elevation[i] : undefined;
+    const lcVal = hasFullCovariates && covariates ? covariates.landcover[i] : undefined;
+    const distWaterVal =
+      hasFullCovariates && covariates?.dist_water_m ? covariates.dist_water_m[i] : undefined;
+
+    const pixelBiome = classifyPixelBiome({
+      vegetationMode,
+      ndvi: val,
+      elevation: elevVal,
+      landcover: lcVal,
+      distWaterM: distWaterVal,
+    });
+    const biomeModel = activeParams.biome_models?.[pixelBiome];
+    const pixelParams = biomeModel ?? activeParams;
+    const pixelIsCalibrated = Boolean(
+      pixelParams.calibration?.preferred && pixelParams.calibration.preferred !== 'none'
+    );
+    const pixelUsesSpectral = pixelParams.num.includes('ndmi2025');
+    const hasNativeAridModel = Boolean(pixelBiome === 'arid' && biomeModel);
 
     let s: number;
     if (hasFullCovariates && covariates) {
@@ -357,71 +460,97 @@ export function scoreNdviRasterClientSide(
         : NaN;
 
       s = riskScore(
-        activeParams,
+        pixelParams,
         pixelRow({
           ndvi: val,
           ndmi2025: validNdmi,
+          msavi2025: validMsavi2,
           ndvi_trend_5yr: ndviTrend5yrApprox,
           elevation: covariates.elevation[i],
           aspect: covariates.aspect[i],
           dist_settlement_m: covariates.dist_settlement_m[i],
           dist_cropland_m: covariates.dist_cropland_m[i],
+          dist_water_m: covariates.dist_water_m ? covariates.dist_water_m[i] : NaN,
+          dist_roads_m: covariates.dist_roads_m ? covariates.dist_roads_m[i] : NaN,
+          s1_vh_vv_db: covariates.s1_vh_vv_db ? covariates.s1_vh_vv_db[i] : NaN,
+          spring_vpd_kpa: covariates.spring_vpd_kpa ? covariates.spring_vpd_kpa[i] : NaN,
+          spring_precip_mm: covariates.spring_precip_mm ? covariates.spring_precip_mm[i] : NaN,
           treecover2000: covariates.treecover2000[i],
           qiyalik: qiyalikVal,
           protected_flag: covariates.protected_flag[i],
           landcover: covariates.landcover[i],
         })
       );
-    } else if (usesV2Spectral && Number.isFinite(validNdmi)) {
+    } else if (pixelUsesSpectral && Number.isFinite(validNdmi)) {
       s = riskScore(
-        activeParams,
+        pixelParams,
         pixelRow({
           ndvi: val,
           ndmi2025: validNdmi,
+          msavi2025: validMsavi2,
           ndvi_trend_5yr: ndviTrend5yrApprox,
         })
       );
     } else {
-      const key = Math.round(val * 10000);
-      let cached = scoreMemo.get(key);
+      const memoKey =
+        (pixelBiome === 'montane' ? 0 : pixelBiome === 'tugai' ? 1_000_000 : 2_000_000) +
+        Math.round(val * 10000);
+      let cached = scoreMemo.get(memoKey);
       if (cached === undefined) {
-        cached = riskScore(activeParams, pixelRow({ ndvi: val }));
-        scoreMemo.set(key, cached);
+        cached = riskScore(pixelParams, pixelRow({ ndvi: val, msavi2025: validMsavi2 }));
+        scoreMemo.set(memoKey, cached);
       }
       s = cached;
     }
 
-    if (vegetationMode === 'arid_saxaul') {
-      if (isCalibrated) {
+    if (vegetationMode === 'arid_saxaul' && !hasNativeAridModel) {
+      const aridDeficitNorm = Math.max(
+        0,
+        Math.min(1, (0.246 - val) / (0.246 - MIN_ARID_PIXEL_NDVI))
+      );
+      const droughtLagPenalty =
+        consecutiveDeficitYears >= 2
+          ? Math.min(0.03, (consecutiveDeficitYears - 1) * 0.012)
+          : 0;
+      if (pixelIsCalibrated) {
         const moistureDeficit = Number.isFinite(validNdmi)
-          ? Math.max(0, Math.min(0.06, (0.04 - validNdmi) * 0.22))
+          ? Math.max(0, Math.min(0.06, (-0.02 - validNdmi) * 0.25))
           : 0.015;
         const slopePenalty =
           ndviSlopePer30d < 0 ? Math.max(0, Math.min(0.04, -ndviSlopePer30d * 0.25)) : 0;
         const multiYearPenalty =
           ndviTrend5yrApprox < 0 ? Math.max(0, Math.min(0.03, -ndviTrend5yrApprox * 0.3)) : 0;
         const trendPenalty = Math.max(slopePenalty, multiYearPenalty);
-        const sparseEdgeBonus = val < 0.24 ? 0.015 : 0;
+        const sparseEdgeBonus = 0.025 * aridDeficitNorm;
         s = Math.max(
           0.005,
-          Math.min(0.32, s * 0.85 + moistureDeficit + trendPenalty + sparseEdgeBonus)
+          Math.min(
+            0.35,
+            s * 0.85 + moistureDeficit + trendPenalty + droughtLagPenalty + sparseEdgeBonus
+          )
         );
       } else {
         const moistureDeficit = Number.isFinite(validNdmi)
-          ? Math.max(0, Math.min(0.28, (0.05 - validNdmi) * 0.55))
+          ? Math.max(0, Math.min(0.28, (0.0 - validNdmi) * 0.55))
           : 0.04;
         const trendPenalty =
           ndviSlopePer30d < 0 ? Math.max(0, Math.min(0.18, -ndviSlopePer30d * 1.1)) : 0;
-        const sparseEdgeBonus = val < 0.24 ? 0.06 : 0;
+        const sparseEdgeBonus = 0.08 * aridDeficitNorm;
         s = Math.max(
           0.02,
-          Math.min(0.95, s * 0.65 + moistureDeficit + trendPenalty + sparseEdgeBonus)
+          Math.min(
+            0.95,
+            s * 0.65 + moistureDeficit + trendPenalty + droughtLagPenalty * 2 + sparseEdgeBonus
+          )
         );
       }
+    } else if (hasNativeAridModel && consecutiveDeficitYears >= 2) {
+      s = Math.min(0.95, s + Math.min(0.03, (consecutiveDeficitYears - 1) * 0.01));
     }
 
     scores[i] = s;
-    forestEntries.push({ idx: i, ndvi: val, score: s });
+    if (pixelIsCalibrated) calibratedPixelCount++;
+    forestEntries.push({ idx: i, ndvi: val, score: s, calibrated: pixelIsCalibrated });
     sumRisk += s;
     if (s < minRisk) minRisk = s;
     if (s > maxRisk) maxRisk = s;
@@ -479,7 +608,7 @@ export function scoreNdviRasterClientSide(
     tiers[entry.idx] = tier;
     tierCounts[tier] += 1;
 
-    const rawTier = classifyRawOverallTier(entry.score, isCalibrated);
+    const rawTier = classifyRawOverallTier(entry.score, entry.calibrated);
     if (rawTier === 'High') rawHighCount++;
     else if (rawTier === 'Elevated') rawElevCount++;
     else if (rawTier === 'Medium') rawMedCount++;
@@ -558,8 +687,9 @@ export function scoreNdviRasterClientSide(
   const rawHighElevPct = ((rawHighCount + rawElevCount) / scoredPixels) * 100;
   const rawMedPlusPct = ((rawHighCount + rawElevCount + rawMedCount) / scoredPixels) * 100;
 
+  const majorityCalibrated = calibratedPixelCount > 0 ? calibratedPixelCount >= scoredPixels / 2 : isCalibrated;
   let overallTier: RiskTier = 'Low';
-  if (isCalibrated) {
+  if (majorityCalibrated) {
     if (meanRisk >= 0.15 || rawHighSharePct >= 15) {
       overallTier = 'High';
     } else if (meanRisk >= 0.10 || rawHighElevPct >= 25 || rawHighSharePct >= 5) {
@@ -587,6 +717,7 @@ export function scoreNdviRasterClientSide(
     scoredPixels,
     totalValidPixels,
     priorLossPixels,
+    recoveredLossPixels,
     meanRisk,
     maxRisk,
     tierCounts,
@@ -598,6 +729,8 @@ export function scoreNdviRasterClientSide(
     imputedCovariates: hasFullCovariates ? 0 : 9,
     minForestNdvi: minPixelNdvi,
     vegetationMode,
+    springEphemeralWarning,
+    consecutiveDeficitYears,
     modelVersion: activeParams.version ?? 'v1_logit_spline_2020_baseline',
   };
 }

@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import uzbekistanBoundary from '../data/uzbekistanBoundary.json';
 import type { FieldRouteResult, LocalizedHotspot } from '../lib/hotspotClusters';
-import { getNdviClassLabel, translations, type Language } from '../lib/i18n';
+import { getCauseHintLabel, getNdviClassLabel, translations, type Language } from '../lib/i18n';
 import {
   computeGeodesicAreaHa,
   createBoxVertices,
@@ -1166,21 +1166,6 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       }).addTo(group);
     }
 
-    const causeLabelFor = (hint: LocalizedHotspot['causeHint']): string => {
-      switch (hint) {
-        case 'protected_core_alert':
-          return t.causeProtectedCore;
-        case 'settlement_edge':
-          return t.causeSettlementEdge;
-        case 'cropland_pressure':
-          return t.causeCroplandPressure;
-        case 'moisture_stress':
-          return t.causeMoistureStress;
-        default:
-          return t.causeGeneralRisk;
-      }
-    };
-
     waypoints.forEach((hs) => {
       const isSelected = hs.id === selectedHotspotId;
       if (!showFieldRoute && !isSelected) return;
@@ -1215,6 +1200,10 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
               hs.slopeDeg !== undefined ? ` · ${hs.slopeDeg}°` : ''
             }</strong></div>`
           : '';
+      const wdpaBadge =
+        hs.protectedFlag === 1
+          ? ` <span style="display:inline-block;margin-left:4px;padding:0 4px;border-radius:3px;background:#fef3c7;color:#92400e;border:1px solid #fde68a;font-size:10px;font-weight:700;">WDPA</span>`
+          : '';
 
       const popupHtml = `<div style="font-family:'DM Sans',sans-serif; font-size:12px;padding:8px 10px;min-width:215px;color:#0f172a;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid #e2e8f0;padding-bottom:5px;padding-right:18px;margin-bottom:5px;">
@@ -1226,7 +1215,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
           <div>NDVI: <strong style="color:#15803d;">${hs.meanNdvi.toFixed(2)}</strong></div>
           ${ndmiLine}
           ${terrainLine}
-          <div style="margin-top:4px;font-weight:600;color:#0f172a;">${escapeHtml(causeLabelFor(hs.causeHint))}</div>
+          <div style="margin-top:4px;font-weight:600;color:#0f172a;">${escapeHtml(getCauseHintLabel(hs.causeHint, lang))}${wdpaBadge}</div>
         </div>
       </div>`;
 

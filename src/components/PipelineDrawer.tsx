@@ -105,6 +105,11 @@ export const PipelineDrawer: React.FC<PipelineDrawerProps> = ({
             <p className="leading-relaxed text-slate-600">{t.guideSec3Body}</p>
           </section>
 
+          <section className="space-y-2 pb-4 border-b border-slate-200">
+            <h3 className="text-sm font-bold text-slate-900">{t.guideSec4Title}</h3>
+            <p className="leading-relaxed text-slate-600">{t.guideSec4Body}</p>
+          </section>
+
           <section className="p-3 rounded bg-slate-50 border border-slate-200 space-y-1 text-slate-800">
             <h3 className="text-xs font-bold text-slate-900">{t.activeModelStatusTitle}</h3>
             <p className="leading-relaxed text-slate-700">{t.activeModelStatusBody}</p>

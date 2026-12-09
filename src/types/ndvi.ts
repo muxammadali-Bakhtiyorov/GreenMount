@@ -28,6 +28,15 @@ export interface NdviVegClassStat {
   pct: number;
 }
 
+export interface AridVegHealthClassStat {
+  id: 'severely_degraded' | 'moderately_degraded' | 'low_degraded_sparse' | 'healthy_dense_arid';
+  range: string;
+  color: string;
+  pixelCount: number;
+  areaHa: number;
+  pct: number;
+}
+
 export interface SeasonalBaselineStats {
   yearsUsed: number[];
   monthsWindow: string;
@@ -37,6 +46,9 @@ export interface SeasonalBaselineStats {
   ndviAnomalyVsNorm?: number;
   ndmiAnomalyVsNorm?: number;
   ndviTrendPerYear?: number;
+  consecutiveDeficitYears?: number;
+  priorYearAnomalies?: Array<{ year: number; meanNdvi: number; anomalyVsMedian: number }>;
+  springEphemeralWindow?: boolean;
 }
 
 export interface NdviDroughtAnalysis {
@@ -50,6 +62,9 @@ export interface NdviDroughtAnalysis {
   meanNdmiDiff?: number;
   seasonalNormDiff?: number;
   ndmiNormDiff?: number;
+  isAridRegime?: boolean;
+  consecutiveDeficitYears?: number;
+  springEphemeralRisk?: boolean;
 }
 
 export interface NdviAnalyzeResult {
@@ -80,6 +95,11 @@ export interface NdviAnalyzeResult {
     median: number;
     validPixels: number;
   };
+  msavi2Stats?: {
+    mean: number;
+    median: number;
+    validPixels: number;
+  };
   ndmiStats?: {
     mean: number;
     median: number;
@@ -89,6 +109,7 @@ export interface NdviAnalyzeResult {
   droughtAnalysis?: NdviDroughtAnalysis;
   seasonalBaseline?: SeasonalBaselineStats;
   classes: NdviVegClassStat[];
+  aridHealthClasses?: AridVegHealthClassStat[];
   timeSeries: NdviTimePoint[];
   change?: {
     baselineYear: number;
@@ -102,6 +123,7 @@ export interface NdviAnalyzeResult {
     height: number;
     bbox: [number, number, number, number];
     ndvi: (number | null)[];
+    msavi2?: (number | null)[];
     ndmi?: (number | null)[];
     diff?: (number | null)[];
   };

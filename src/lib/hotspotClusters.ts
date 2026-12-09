@@ -7,7 +7,10 @@ export type HotspotCauseHint =
   | 'protected_core_alert'
   | 'settlement_edge'
   | 'cropland_pressure'
+  | 'riparian_encroachment'
   | 'moisture_stress'
+  | 'steep_slope_radiation'
+  | 'arid_degradation'
   | 'general_risk';
 
 export interface LocalizedHotspot {
@@ -58,21 +61,93 @@ function inferCauseHint(params: {
   distSettlementM?: number;
   distCroplandM?: number;
   meanNdmi?: number;
+  meanNdvi?: number;
+  elevationM?: number;
+  slopeDeg?: number;
 }): HotspotCauseHint {
-  if (params.protectedFlag === 1) return 'protected_core_alert';
+  const {
+    protectedFlag,
+    distSettlementM,
+    distCroplandM,
+    meanNdmi,
+    meanNdvi,
+    elevationM,
+    slopeDeg,
+  } = params;
+
+  const isLowlandFloodplain =
+    elevationM !== undefined && elevationM < 450 && (meanNdvi ?? 0) >= 0.25;
+  const isMontane = elevationM !== undefined && elevationM >= 900;
+  const isAridSparse = (meanNdvi ?? 1) < 0.35 && !isMontane;
+
+  if (isLowlandFloodplain) {
+    if (
+      distCroplandM !== undefined &&
+      distCroplandM <= 1000 &&
+      (distSettlementM === undefined || distCroplandM <= distSettlementM)
+    ) {
+      return 'riparian_encroachment';
+    }
+    if (distSettlementM !== undefined && distSettlementM <= 1000) {
+      return 'settlement_edge';
+    }
+    if (meanNdmi !== undefined && meanNdmi < -0.02) {
+      return 'moisture_stress';
+    }
+    if (distCroplandM !== undefined && distCroplandM <= 1500) {
+      return 'riparian_encroachment';
+    }
+  } else if (isMontane) {
+    if (
+      distSettlementM !== undefined &&
+      distSettlementM <= 1000 &&
+      (distCroplandM === undefined || distSettlementM <= distCroplandM)
+    ) {
+      return 'settlement_edge';
+    }
+    if (distCroplandM !== undefined && distCroplandM <= 700) {
+      return 'cropland_pressure';
+    }
+    if (meanNdmi !== undefined && meanNdmi < -0.03) {
+      return 'moisture_stress';
+    }
+    if (slopeDeg !== undefined && slopeDeg >= 15) {
+      return 'steep_slope_radiation';
+    }
+  } else if (isAridSparse) {
+    if (
+      distSettlementM !== undefined &&
+      distSettlementM <= 1500 &&
+      (distCroplandM === undefined || distSettlementM <= distCroplandM)
+    ) {
+      return 'settlement_edge';
+    }
+    if (distCroplandM !== undefined && distCroplandM <= 700) {
+      return 'cropland_pressure';
+    }
+    if (meanNdmi !== undefined && meanNdmi < -0.08) {
+      return 'moisture_stress';
+    }
+    return 'arid_degradation';
+  }
+
   if (
-    params.distSettlementM !== undefined &&
-    params.distSettlementM <= 1000 &&
-    (params.distCroplandM === undefined || params.distSettlementM <= params.distCroplandM)
+    distSettlementM !== undefined &&
+    distSettlementM <= 1000 &&
+    (distCroplandM === undefined || distSettlementM <= distCroplandM)
   ) {
     return 'settlement_edge';
   }
-  if (params.distCroplandM !== undefined && params.distCroplandM <= 700) {
+  if (distCroplandM !== undefined && distCroplandM <= 700) {
     return 'cropland_pressure';
   }
-  if (params.meanNdmi !== undefined && params.meanNdmi < -0.03) {
+  if (meanNdmi !== undefined && meanNdmi < -0.03) {
     return 'moisture_stress';
   }
+  if (slopeDeg !== undefined && slopeDeg >= 15) {
+    return 'steep_slope_radiation';
+  }
+  if (protectedFlag === 1) return 'protected_core_alert';
   return 'general_risk';
 }
 
@@ -236,7 +311,10 @@ export function extractHotspotsFromClientMl(
       }
 
       const pxCount = queue.length;
+      const clusterMeanNdvi = cntNdvi > 0 ? Number((sumNdvi / cntNdvi).toFixed(3)) : 0;
       const meanNdmi = cntNdmi > 0 ? Number((sumNdmi / cntNdmi).toFixed(3)) : undefined;
+      const elevationM = cntElev > 0 ? Math.round(sumElev / cntElev) : undefined;
+      const slopeDeg = cntSlope > 0 ? Math.round(sumSlope / cntSlope) : undefined;
       const distSettlementM = cntDs > 0 ? Math.round(sumDs / cntDs) : undefined;
       const distCroplandM = cntDc > 0 ? Math.round(sumDc / cntDc) : undefined;
       const protectedFlag = hasProt ? protMax : undefined;
@@ -250,11 +328,11 @@ export function extractHotspotsFromClientMl(
         estimatedAreaHa: Number((pxCount * haPerPixel).toFixed(2)),
         peakRisk: Number(peakRisk.toFixed(4)),
         meanRisk: Number((sumRisk / pxCount).toFixed(4)),
-        meanNdvi: cntNdvi > 0 ? Number((sumNdvi / cntNdvi).toFixed(3)) : 0,
+        meanNdvi: clusterMeanNdvi,
         ...(meanNdmi !== undefined ? { meanNdmi } : {}),
         dominantTier: highCount > 0 ? 'High' : 'Elevated',
-        ...(cntElev > 0 ? { elevationM: Math.round(sumElev / cntElev) } : {}),
-        ...(cntSlope > 0 ? { slopeDeg: Math.round(sumSlope / cntSlope) } : {}),
+        ...(elevationM !== undefined ? { elevationM } : {}),
+        ...(slopeDeg !== undefined ? { slopeDeg } : {}),
         ...(distSettlementM !== undefined ? { distSettlementM } : {}),
         ...(distCroplandM !== undefined ? { distCroplandM } : {}),
         ...(protectedFlag !== undefined ? { protectedFlag } : {}),
@@ -263,6 +341,9 @@ export function extractHotspotsFromClientMl(
           distSettlementM,
           distCroplandM,
           meanNdmi,
+          meanNdvi: clusterMeanNdvi,
+          elevationM,
+          slopeDeg,
         }),
       });
     }
@@ -384,6 +465,9 @@ export function extractHotspotsFromClientMl(
         distSettlementM: existing.distSettlementM,
         distCroplandM: existing.distCroplandM,
         meanNdmi: existing.meanNdmi,
+        meanNdvi: existing.meanNdvi,
+        elevationM: existing.elevationM,
+        slopeDeg: existing.slopeDeg,
       });
     }
   }
@@ -449,6 +533,23 @@ export function extractHotspotsFromAtlas(
     }
 
     const n = members.length;
+    const clusterMeanNdvi = Number((sumNdvi / n).toFixed(3));
+    const seedRegion: string = seed.region;
+    let atlasCause: HotspotCauseHint = 'general_risk';
+    if (seedRegion === 'tugai_amudarya') {
+      atlasCause =
+        meanNdmiArea !== undefined && meanNdmiArea < -0.02
+          ? 'moisture_stress'
+          : 'riparian_encroachment';
+    } else if (seedRegion === 'kyzylkum_saxaul' || clusterMeanNdvi < 0.35) {
+      atlasCause =
+        meanNdmiArea !== undefined && meanNdmiArea < -0.08
+          ? 'moisture_stress'
+          : 'arid_degradation';
+    } else if (meanNdmiArea !== undefined && meanNdmiArea < -0.03) {
+      atlasCause = 'moisture_stress';
+    }
+
     clusters.push({
       id: `hs-atlas-${clusters.length + 1}`,
       rank: 0,
@@ -458,11 +559,10 @@ export function extractHotspotsFromAtlas(
       estimatedAreaHa: Number((n * 0.09).toFixed(2)),
       peakRisk: Number(peakRisk.toFixed(4)),
       meanRisk: Number((sumRisk / n).toFixed(4)),
-      meanNdvi: Number((sumNdvi / n).toFixed(3)),
+      meanNdvi: clusterMeanNdvi,
       ...(meanNdmiArea !== undefined ? { meanNdmi: meanNdmiArea } : {}),
       dominantTier: 'High',
-      causeHint:
-        meanNdmiArea !== undefined && meanNdmiArea < -0.03 ? 'moisture_stress' : 'general_risk',
+      causeHint: atlasCause,
     });
   }
 

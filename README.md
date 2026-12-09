@@ -19,16 +19,17 @@
 1. [Problem & Architectural Breakthrough](#problem--architectural-breakthrough)
 2. [System Architecture & Data Pipeline](#system-architecture--data-pipeline)
 3. [ML Methodology, Validation & Calibration](#ml-methodology-validation--calibration)
-4. [Key Product Features](#key-product-features)
-5. [Repository Structure](#repository-structure)
-6. [Local Setup & Environment Variables](#local-setup--environment-variables)
-7. [Offline GEE & Python Pipeline](#offline-gee--python-pipeline)
+4. [v3 Research Roadmap (Impact vs. Effort)](#v3-research-roadmap-impact-vs-effort)
+5. [Key Product Features](#key-product-features)
+6. [Repository Structure](#repository-structure)
+7. [Local Setup & Environment Variables](#local-setup--environment-variables)
+8. [Offline GEE & Python Pipeline](#offline-gee--python-pipeline)
 
 ---
 
 ## Problem & Architectural Breakthrough
 
-Early deforestation-risk prototypes commonly rely on a single live spectral signal (such as current NDVI) while imputing missing terrain, canopy, protection-status, and accessibility covariates with global training medians. On mountain watersheds and semi-arid Central Asian woodlands, **median covariate imputation creates severe "red mountain" artifacts**—inflating top-tier risk rates by **33.3×** because healthy high-elevation vegetation receives the lower median elevation and cropland/settlement distances of disturbed lowland samples.
+Early canopy-loss and degradation-risk prototypes commonly rely on a single live spectral signal (such as current NDVI) while imputing missing terrain, canopy, protection-status, and accessibility covariates with global training medians. On mountain watersheds and semi-arid Central Asian woodlands, **median covariate imputation creates severe "red mountain" artifacts**—inflating top-tier risk rates by **33.3×** because healthy high-elevation vegetation receives the lower median elevation and cropland/settlement distances of disturbed lowland samples.
 
 GreenMount solves this without running expensive GPU/raster covariate servers:
 
@@ -94,34 +95,57 @@ A lightweight `uz_covariates_manifest.json` index lets the frontend verify avail
 
 ## ML Methodology, Validation & Calibration
 
-GreenMount cleanly separates its two scoring layers in both UI copy and exported telemetry:
+### 1. Official Forestry Context & Definition Scope (FAO FRA 2025 vs. Hansen GFC)
+- **National Ecological Reality (FAO FRA 2025 / UNECE):** Uzbekistan encompasses **38,942 km²** (**8.8%** of land area) of forest land—dominated by low-stature saxaul (*Haloxylon*) woodlands, semi-arid pistachio/almond ridges, riparian tugai, and large-scale Kyzylkum/Aralkum afforestation—with net forest area *increasing* (**+34.48 ha/yr** over 2015–2025). The primary threat is **canopy & rangeland degradation** (overgrazing, fuelwood/shrub uprooting, drought, hydrological stress), not tropical-style clear-cutting.
+- **Global Tree-Cover Mismatch (Hansen GFC):** Global Forest Watch (`Hansen >30%` canopy, `>5 m` height) recognizes only **~140 kha (`0.31%`)** of Uzbekistan as dense natural forest. Consequently, `uz_treecover2000_pct.tif` has a **`0.0%` median** across GreenMount's 7 training strata, and `uz_hansen_lossyear.tif` detects virtually no degradation in desert saxaul zones. GreenMount therefore models **canopy loss & vegetation degradation (`ΔNDVI ≤ -0.20`)** rather than global >30% tree-cover clearing alone.
 
-### 1. Live Polygon Model (`phase4_2025_v2_leakfree`)
-- **Model Family:** Natural cubic B-spline regularized logistic regression trained strictly without temporal leakage on **2020 → 2025 transitions** (`n_train = 91,000`, `n_eval = 13,772` natural unstratified samples across **7 ecological regions** of Uzbekistan).
+### 2. Live Polygon Model (`phase4_2025_v2_leakfree`)
+- **Model Family:** Natural cubic B-spline regularized logistic regression trained strictly without temporal leakage on **2020 → 2025 summer (Jun–Aug) transitions** (`n_train = 91,000`, `n_eval = 13,772` natural unstratified samples across **7 ecological regions** of Uzbekistan, gated to `ndvi2020 ≥ 0.45`).
 - **Features:**
   - 9 continuous spline features: `ndvi2025`, `ndmi2025`, `ndvi_trend_5yr`, `elevation`, `aspect_sin`, `aspect_cos`, `dist_settlement_m`, `dist_cropland_m`, `treecover2000`.
   - Structural & categorical terms: steep terrain indicator `qiyalik` (`slope ≥ 15°`), `protected_flag`, and ESA `landcover`.
 - **Cross-Region Generalization (7-Region Leave-One-Region-Out CV):**
-  - **Macro ROC-AUC:** `0.767` (`0.7674`)
+  - **Macro ROC-AUC:** `0.767` (`0.7674`) — strongest on montane strata (`zaamin` `0.857`, `baysun` `0.828`, `arslanbob` `0.803`, `charvak` `0.781`), weaker on lowland alluvial floodplains (`tugai_amudarya` `0.668`, `brier_raw 0.556`) and semi-arid ridges (`nuratau` `0.680`).
   - **Macro PR-AUC:** `0.285` (`0.2852`)
   - **Macro Top-10% Lift:** `2.86×`
   - **Isotonic Calibration Brier Score:** `0.232 → 0.068` (`0.23174 → 0.06800`, with nested OOF sigmoid baseline `0.06864`).
 - **Adaptive Arid / Saxaul Regime (`0.12 ≤ NDVI < 0.45`):**
-  - Dense forest thresholds (`NDVI ≥ 0.45`) fail on Kyzylkum saxaul stands and desert shrublands. When polygon mean NDVI falls between `0.12` and `0.45`, GreenMount activates `arid_saxaul` mode: applying calibrated moisture-deficit (`NDMI`), negative multi-date NDVI slope, and low-cover canopy-edge stress weights on top of the v2 model while preserving quantile-based `p90` (`High`) hotspot ranking inside the ROI. Areas below `0.12` are treated as bare soil, rock, water, or snow.
+  - Dense forest thresholds (`NDVI ≥ 0.45`) fail on Kyzylkum saxaul stands and desert shrublands. When polygon mean NDVI falls between `0.12` and `0.45`, GreenMount activates `arid_saxaul` mode: applying moisture-deficit (`NDMI`), negative multi-date NDVI slope, and low-cover canopy-edge weights (`< 0.24`, near the empirical `0.246` dense semi-arid threshold) while preserving quantile-based `p90` (`High`) hotspot ranking inside the ROI.
+  - **Empirical Arid Calibration Note:** Field-calibrated Uzbek rangeland studies place vegetation health breaks at **`NDVI < 0.05`** (bare/severely degraded), **`0.05–0.145`** (moderately degraded), **`0.145–0.246`** (sparse/low-degraded), and **`> 0.246`** (dense healthy semi-arid cover). Current v2 weights extrapolate below the `0.45` spline support and exclude `0.05–0.119` stands below the `0.12` floor; additionally, March–May spring ephemeral grass pulses can inflate NDVI relative to June–August woody baselines.
 
-### 2. Pre-Computed Static Regional Atlas (`v1`)
+### 3. Pre-Computed Static Regional Atlas (`v1`)
 - Covers **6 priority study regions**: *Arslanbob*, *Baysun* (held-out spatial test region), *Charvak*, *Chatkal West*, *Nuratau*, and *Tugai Amudarya* (`kyzylkum_saxaul` is excluded from the static atlas due to sparse historical sample density and handled dynamically in live polygon mode).
 - **Held-Out Regional Validation (`baysun`):** **ROC-AUC `0.882`**, **PR-AUC `0.451`** (vs. `0.067` random baseline; `5.84×` top-decile capture lift on held-out development/test evaluations).
 - **Important Interpretation Distinction:** Static v1 `risk_score` values represent **uncalibrated within-region rankings** for local triage and must not be compared numerically across different climatic zones. Live polygon scoring runs the calibrated `v2` model.
 
-### 3. Spectral Drought vs. Structural Clearing & Seasonal Norm
-- **SWIR NDMI Diagnostics (`/server/ndviAnalyze.ts`):** Uses Sentinel-2 NIR (`B8`) and SWIR (`B11`) to calculate Normalized Difference Moisture Index alongside NDVI slopes (`per 30d`), separating reversible canopy moisture stress / drought warnings (`dNDVI` moderate drop or sustained low `NDMI`) from structural canopy loss (`dNDVI ≤ -0.20` with acute `NDVI < 0.38` or `dNDMI ≤ -0.15`).
+### 4. Spectral Drought vs. Structural Clearing & Seasonal Norm
+- **SWIR NDMI Diagnostics (`/server/ndviAnalyze.ts`):** Uses Sentinel-2 NIR (`B8`) and SWIR (`B11`) to calculate Normalized Difference Moisture Index alongside NDVI slopes (`per 30d`), separating reversible canopy moisture stress / drought warnings from acute canopy loss (`dNDVI ≤ -0.20`).
 - **5-Year Seasonal Norm (2021–2025):** Automatically builds same-calendar-window historical Sentinel-2 NDVI/NDMI quartiles (`p25`, `median`, `p75`), linear multi-year trend (`NDVI/yr`), and current-season anomaly against the 5-year median.
 
-### Methodological Limitations & Responsible Use
+### Methodological Limitations & Epistemic Blind Spots
 - **Unverified Future Horizon:** 2025→2030 predictions cannot be empirically verified until 2030 satellite imagery exists; reported validation reflects historical 2020→2025 generalization.
-- **Definition of "Loss":** Training labels track sustained NDVI drops (`ΔNDVI ≤ -0.20`), which capture multiple landscape disturbances—severe drought, fire, grazing pressure, crop rotation, and selective felling—not exclusively timber harvesting.
-- **Triage, Not Area Forecast:** `High` tier (`top 10%` `p90`) highlights where field verification should go first; percentages of `High` / `Elevated` pixels are priority triage shares, not guaranteed hectares of future deforestation.
+- **Definition of "Loss" vs. Gradual Degradation:** Training labels track acute NDVI drops (`ΔNDVI ≤ -0.20`), which capture multiple disturbances—severe drought, fire, grazing pressure, crop change, and felling—while under-sampling gradual canopy thinning (`-0.05` to `-0.18`).
+- **Unobserved Anthropogenic Drivers:** Static 30 m WorldCover/SRTM/WDPA covariates **do not directly observe** key local drivers documented in Uzbek field surveys: **unregulated livestock grazing** (*yaylov* herding outside mapped settlements), **manual fuelwood/saxaul uprooting**, **unplanned unpaved track/road networks**, **small-scale surface mining**, and **river-flow / groundwater drawdown** in tugai floodplains.
+- **Biome & Drought-Lag Approximations:** A single additive weight set is shared across montane forests and lowland tugai (`tugai_amudarya` LORO-CV `0.668`); same-window 5-year baselines do not yet model **spring drought carry-over (~44% of Central Asian vegetation loss)**, **multi-year cumulative drought lags**, or **VPD/precipitation anomalies**; and unconditional Hansen `lossyear` masking can hide post-disturbance coppice regrowth or recent saxaul afforestation.
+- **Triage, Not Area Forecast:** `High` tier (`top 10%` `p90`) highlights where field verification should go first; percentages of `High` / `Elevated` pixels are priority triage shares, not guaranteed hectares of future loss.
+
+---
+
+## v3 Research Roadmap (Impact vs. Effort)
+
+To transition GreenMount from a mountain-calibrated prototype into a scientifically calibrated forest and rangeland monitoring system across all Uzbek biomes, the v3 roadmap targets five prioritized upgrades:
+
+| Priority | New Data & Methodological Upgrade | Ecological Gap Addressed | Expected Impact & Effort |
+| :---: | :--- | :--- | :--- |
+| **1** | **Biome-stratified models** (or `biome × predictor` interactions) in `phase4_train_2025_model.py`: separate branches for montane, tugai floodplain, and arid saxaul (trained down to `ndvi2020 ≥ 0.08` on summer `MSAVI2`) | Eliminates `tugai_amudarya` calibration failure (`brier_raw 0.556`, AUC `0.668`) and stops extrapolating `≥ 0.45` montane weights onto saxaul (`0.12–0.44`) | **Very High Impact / Medium Effort** (reuses existing GEE + R2 stack) |
+| **2** | **Spring & multi-year climate lags:** ERA5-Land VPD (`~0.1°`, ~9–11 km), CHIRPS v3 precipitation (`0.05°`, ~5.5 km), and 1–2 yr NDVI lags | Captures the `44.03%` spring-drought share of vegetation loss, `55.18%` of resilience variance explained by precip + VPD, and soil-moisture sensitivity (`0.69`) | **Very High Impact / Medium Effort** (compact coarse-grid monthly COGs, minimal R2 load) |
+| **3** | **Sentinel-1 C-band SAR backscatter** (`VV`, `VH`, `VH/VV` & `RVI`; `5×20 m`, 6–12 days) in GEE retraining and live triage | Separates woody shrub/tree volume (shrub AGB `R²` up to `0.89–0.90` in multi-sensor schemes) from spring ephemerals and sand brightness | **High Impact / Medium-High Effort** (requires S1 compositing in GEE or STAC queries) |
+| **4** | **OSM unpaved road/track density** & **30 m JRC Global Surface Water v1.4/v1.5** (`occurrence`, `seasonality`, channel distance) on R2 | Proxies saxaul haulage & informal tracks, plus channel watering/floodplain dynamics for `tugai_amudarya` | **High Impact / Low-Medium Effort** (static 30 m COGs via `phase2_colab_cog_to_r2.py`) |
+| **5** | **Soil-invariant `ΔMSAVI2` & fractional woody cover** (`Dynamic World` `trees + shrub_and_scrub`) replacing `ΔNDVI ≤ -0.20` | Eliminates bright soil background bias and NDVI saturation in sparse Kyzylkum and Nuratau shrublands | **Medium-High Impact / Medium Effort** (requires v3 GEE label export) |
+
+### v3 Calibration & Spatial-Harmonization Requirements
+- **Orographic Precipitation Control (`MSWEP 0.1°` vs. `CHIRPS v3`):** Validation studies in mountainous terrain show CHIRPS products underestimate orographic precipitation at higher elevations; for Uzbekistan's mountain nodes (*Zaamin*, *Baysun*, *Charvak*, *Chatkal West*, *Arslanbob*), CHIRPS bias must be controlled or replaced with ensemble **MSWEP (`0.1°`)** while keeping climate grids at native coarse resolution (bilinearly sampled for inter-annual calibration rather than upsampled into artificial 30 m R2 tiles).
+- **Sentinel-1 VOD & Soil-Background Calibration (`s`, `σ⁰_soil`, `RTC gamma0`):** Inverting Vegetation Optical Depth (VOD) or woody biomass from Sentinel-1 in sparse semi-deserts requires calibrating bare-soil roughness (`s`), subtracting dry-season soil backscatter (`σ⁰_soil`), prioritizing cross-pol `VH` / `RVI`, and using radiometrically terrain-corrected (`RTC gamma0`) backscatter on steep `qiyalik ≥ 15°` mountain slopes.
 
 ---
 
@@ -238,5 +262,5 @@ All offline raster-engineering and model-training scripts live in `/pipeline/` a
 
 1. **Covariate Tile Export (`pipeline/phase2_gee_export_uz_covariates.js`):** Exports 6-band Int16 covariate tiles across Uzbekistan from Google Earth Engine (SRTM elevation/slope/aspect, Hansen `treecover2000`, WDPA protected areas, ESA WorldCover).
 2. **Nationwide COG Build & Distance Transforms (`pipeline/phase2_colab_cog_to_r2.py`):** Mosaics tiles in RAM-safe streaming windows, computes cross-tile 50 km Euclidean distances (`scipy.ndimage.distance_transform_edt`) to settlements and cropland, converts all layers to `DEFLATE`-compressed `EPSG:4326` COGs with pyramid overviews, generates `uz_covariates_manifest.json`, and uploads to Cloudflare R2 with `pipeline/r2_cors.json` CORS rules.
-3. **Historical Loss Mask (`pipeline/export_hansen_lossyear_gee.py`):** Exports and aligns `uz_hansen_lossyear.tif` (`2001–2024`) to the exact nationwide COG grid so already-deforested pixels are masked cleanly prior to 2025 scoring.
+3. **Historical Loss Mask (`pipeline/export_hansen_lossyear_gee.py`):** Exports and aligns `uz_hansen_lossyear.tif` (`2001–2024`) to the exact nationwide COG grid so prior dense-canopy disturbance pixels can be tracked prior to 2025 scoring.
 4. **2020→2025 Retraining & Calibration (`pipeline/phase4_gee_export_2025_retrain.js` → `pipeline/phase4_train_2025_model.py`):** Extracts natural unstratified samples across 7 regions, trains the leak-free B-spline logistic model with Leave-One-Region-Out CV and nested OOF calibration (logit-space Platt & isotonic), and exports `src/data/model_params_2025_v2.json` alongside `public/assets/aistudio/backtest_2020_2025_report.json`.

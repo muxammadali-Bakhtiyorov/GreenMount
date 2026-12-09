@@ -67,6 +67,57 @@ SPLINE_DEGREE = 3
 SPLINE_N_KNOTS = 5
 
 
+DEFAULT_BIOME_BY_REGION: dict[str, str] = {
+    "arslanbob": "montane",
+    "baysun": "montane",
+    "charvak": "montane",
+    "chatkal_west": "montane",
+    "nuratau": "montane",
+    "zaamin": "montane",
+    "tugai_amudarya": "tugai",
+    "tugai_syrdarya": "tugai",
+    "tugai_zarafshan": "tugai",
+    "kyzylkum_saxaul": "arid",
+    "aralkum_saxaul": "arid",
+}
+
+
+def attach_roads_distance(df: pd.DataFrame, roads_cog: str | None) -> pd.DataFrame:
+    """Sample Euclidean distance to nearest OSM road/track COG (meters) at (lon, lat)."""
+    if not roads_cog:
+        return df
+    if "lon" not in df.columns or "lat" not in df.columns:
+        raise ValueError("Cannot sample --roads-cog without 'lon' and 'lat' columns.")
+    import rasterio
+
+    out = df.copy()
+    lons = pd.to_numeric(out["lon"], errors="coerce").to_numpy(dtype=float)
+    lats = pd.to_numeric(out["lat"], errors="coerce").to_numpy(dtype=float)
+    valid_mask = np.isfinite(lons) & np.isfinite(lats)
+    dists = np.full(len(out), np.nan, dtype=float)
+
+    if np.any(valid_mask):
+        coords = list(zip(lons[valid_mask], lats[valid_mask]))
+        with rasterio.open(roads_cog) as ds:
+            nodata = ds.nodata if ds.nodata is not None else 65535
+            sampled = np.fromiter(
+                (float(v[0]) for v in ds.sample(coords, indexes=1)),
+                dtype=float,
+                count=len(coords),
+            )
+            sampled[sampled == nodata] = np.nan
+            dists[valid_mask] = np.clip(sampled, 0.0, 50000.0)
+
+    out["dist_roads_m"] = dists
+    return out
+
+
+def infer_biome_group(df: pd.DataFrame) -> pd.Series:
+    if "biome_group" in df.columns and df["biome_group"].notna().any():
+        return df["biome_group"].astype(str).str.lower()
+    return df["region"].astype(str).map(lambda r: DEFAULT_BIOME_BY_REGION.get(r, "montane"))
+
+
 def load_region_csvs(data_dir: Path, pattern: str) -> pd.DataFrame:
     files = sorted(glob.glob(str(data_dir / pattern)))
     if not files:
@@ -84,14 +135,20 @@ def load_region_csvs(data_dir: Path, pattern: str) -> pd.DataFrame:
     return combined
 
 
-def prepare_dataframe(df: pd.DataFrame, include_pre_trend: bool) -> pd.DataFrame:
+def prepare_dataframe(
+    df: pd.DataFrame,
+    include_pre_trend: bool,
+    v3_feature_cols: list[str] | None = None,
+) -> pd.DataFrame:
     """
     Build strictly leak-free start-of-period (t0 = 2020) feature matrix for 2020->2025 loss.
-    Columns are named `ndvi2025`, `ndmi2025`, and optionally `ndvi_trend_5yr` in the exported
-    JSON so browser inference at t0 = 2025 passes current 2025 Sentinel-2 indicators into
-    the corresponding start-of-period spline slots without temporal leakage.
+    Columns are named `ndvi2025`, `ndmi2025`, optionally `msavi2025`, `ndvi_trend_5yr`,
+    and v3 SAR/water/roads/climate features (`s1_vh_vv_db`, `spring_vpd_kpa`,
+    `spring_precip_mm`, `dist_water_m`, `dist_roads_m`) so browser inference at t0 = 2025
+    passes current Sentinel-2 & R2 indicators into the matching spline slots cleanly.
     """
     out = df.copy()
+    v3_set = set(v3_feature_cols or [])
     if "aspect_deg" in out.columns:
         rad = np.deg2rad(pd.to_numeric(out["aspect_deg"], errors="coerce"))
         out["aspect_sin"] = np.sin(rad)
@@ -107,9 +164,57 @@ def prepare_dataframe(df: pd.DataFrame, include_pre_trend: bool) -> pd.DataFrame
     else:
         out["ndmi2025"] = np.nan
 
+    if "msavi2025" in v3_set:
+        out["msavi2025"] = (
+            pd.to_numeric(out["msavi2020"], errors="coerce")
+            if "msavi2020" in out.columns
+            else np.nan
+        )
+
+    if "s1_vh_vv_db" in v3_set:
+        src_col = "s1_vh_vv_2020" if "s1_vh_vv_2020" in out.columns else "s1_vh_vv_db"
+        out["s1_vh_vv_db"] = (
+            pd.to_numeric(out[src_col], errors="coerce")
+            if src_col in out.columns
+            else np.nan
+        )
+
+    if "spring_vpd_kpa" in v3_set:
+        src_col = "spring_vpd_2020" if "spring_vpd_2020" in out.columns else "spring_vpd_kpa"
+        out["spring_vpd_kpa"] = (
+            pd.to_numeric(out[src_col], errors="coerce")
+            if src_col in out.columns
+            else np.nan
+        )
+
+    if "spring_precip_mm" in v3_set:
+        src_col = (
+            "spring_precip_2020" if "spring_precip_2020" in out.columns else "spring_precip_mm"
+        )
+        out["spring_precip_mm"] = (
+            pd.to_numeric(out[src_col], errors="coerce")
+            if src_col in out.columns
+            else np.nan
+        )
+
+    if "dist_water_m" in v3_set:
+        out["dist_water_m"] = (
+            pd.to_numeric(out["dist_water_m"], errors="coerce")
+            if "dist_water_m" in out.columns
+            else np.nan
+        )
+
+    if "dist_roads_m" in v3_set:
+        out["dist_roads_m"] = (
+            pd.to_numeric(out["dist_roads_m"], errors="coerce")
+            if "dist_roads_m" in out.columns
+            else np.nan
+        )
+
     if include_pre_trend:
         out["ndvi_trend_5yr"] = pd.to_numeric(out["ndvi_trend_pre"], errors="coerce").fillna(0.0)
 
+    out["biome_group"] = infer_biome_group(out)
     out["dist_sett_missing"] = out["dist_settlement_m"].isna().astype(float)
     out["label"] = pd.to_numeric(out["label_loss_2020_2025"], errors="coerce").fillna(0).astype(int)
     out["landcover"] = pd.to_numeric(out["landcover"], errors="coerce").fillna(60).astype(int)
@@ -471,21 +576,96 @@ def main() -> None:
         default=Path("public/assets/aistudio/backtest_2020_2025_report.json"),
         help="Output JSON path for 2020->2025 LORO backtest & calibration metrics",
     )
+    parser.add_argument(
+        "--biome-stratified",
+        action="store_true",
+        help="Also train per-biome (montane / tugai / arid) model branches and report per-biome evaluation.",
+    )
+    parser.add_argument(
+        "--use-msavi2",
+        action="store_true",
+        help="Include MSAVI2 (msavi2025 <- msavi2020) when present in GEE v3 exports.",
+    )
+    parser.add_argument(
+        "--use-v3-features",
+        action="store_true",
+        help="Include all available v3 features (msavi2025, dist_water_m, dist_roads_m, s1_vh_vv_db, spring_vpd_kpa, spring_precip_mm).",
+    )
+    parser.add_argument(
+        "--roads-cog",
+        default=None,
+        help="Optional local path or /vsicurl/ URL to uz_dist_roads_m.tif for sampling dist_roads_m at (lon, lat).",
+    )
     args = parser.parse_args()
 
     raw_train = load_region_csvs(args.data_dir, args.pattern)
-    include_pre_trend = "ndvi_trend_pre" in raw_train.columns and raw_train["ndvi_trend_pre"].notna().any()
-    num_cols = (
-        ["ndvi2025", "ndmi2025", "ndvi_trend_5yr", "elevation", "aspect_sin", "aspect_cos", "dist_settlement_m", "dist_cropland_m", "treecover2000"]
-        if include_pre_trend
-        else BASE_NUM_COLS
-    )
+    if args.roads_cog:
+        raw_train = attach_roads_distance(raw_train, args.roads_cog)
 
-    train_df = prepare_dataframe(raw_train, include_pre_trend=include_pre_trend)
     eval_files = sorted(glob.glob(str(args.data_dir / args.eval_pattern)))
+    raw_eval: pd.DataFrame | None = None
     if eval_files:
         raw_eval = load_region_csvs(args.data_dir, args.eval_pattern)
-        eval_df = prepare_dataframe(raw_eval, include_pre_trend=include_pre_trend)
+        if args.roads_cog:
+            raw_eval = attach_roads_distance(raw_eval, args.roads_cog)
+
+    def _has_col(df_cand: pd.DataFrame | None, *cols: str) -> bool:
+        if df_cand is None:
+            return True
+        return any(c in df_cand.columns and df_cand[c].notna().any() for c in cols)
+
+    include_pre_trend = (
+        "ndvi_trend_pre" in raw_train.columns and raw_train["ndvi_trend_pre"].notna().any()
+    )
+    v3_candidates: list[tuple[str, tuple[str, ...]]] = [
+        ("msavi2025", ("msavi2020",)),
+        ("dist_water_m", ("dist_water_m",)),
+        ("dist_roads_m", ("dist_roads_m",)),
+        ("s1_vh_vv_db", ("s1_vh_vv_2020", "s1_vh_vv_db")),
+        ("spring_vpd_kpa", ("spring_vpd_2020", "spring_vpd_kpa")),
+        ("spring_precip_mm", ("spring_precip_2020", "spring_precip_mm")),
+    ]
+    v3_feature_cols: list[str] = []
+    if args.use_v3_features:
+        for feat_name, src_cols in v3_candidates:
+            if _has_col(raw_train, *src_cols) and _has_col(raw_eval, *src_cols):
+                v3_feature_cols.append(feat_name)
+    elif args.use_msavi2 and _has_col(raw_train, "msavi2020") and _has_col(raw_eval, "msavi2020"):
+        v3_feature_cols.append("msavi2025")
+
+    num_cols = (
+        [
+            "ndvi2025",
+            "ndmi2025",
+            "ndvi_trend_5yr",
+            "elevation",
+            "aspect_sin",
+            "aspect_cos",
+            "dist_settlement_m",
+            "dist_cropland_m",
+            "treecover2000",
+        ]
+        if include_pre_trend
+        else list(BASE_NUM_COLS)
+    )
+    for feat in reversed(v3_feature_cols):
+        if feat == "msavi2025":
+            num_cols.insert(2, feat)
+    for feat in v3_feature_cols:
+        if feat != "msavi2025":
+            num_cols.append(feat)
+
+    train_df = prepare_dataframe(
+        raw_train,
+        include_pre_trend=include_pre_trend,
+        v3_feature_cols=v3_feature_cols,
+    )
+    if raw_eval is not None:
+        eval_df = prepare_dataframe(
+            raw_eval,
+            include_pre_trend=include_pre_trend,
+            v3_feature_cols=v3_feature_cols,
+        )
         eval_mode = "natural_unstratified"
     else:
         eval_df = train_df
@@ -510,15 +690,45 @@ def main() -> None:
 
     final_model = SplineLogitModel(num_cols=num_cols, c_reg=args.c_reg).fit(train_df)
     payload = final_model.export_params(cv_summary, calibration=calibration)
+    if args.use_v3_features or args.biome_stratified:
+        payload["version"] = "phase5_2025_v3_biome_stratified"
+
+    if args.biome_stratified:
+        biome_models: dict[str, Any] = {}
+        biome_eval_summary: dict[str, Any] = {}
+        for biome in sorted(train_df["biome_group"].astype(str).unique()):
+            b_tr = train_df[train_df["biome_group"] == biome]
+            b_ev = eval_df[eval_df["biome_group"] == biome]
+            b_regs = sorted(set(b_tr["region"].astype(str).unique()) & set(b_ev["region"].astype(str).unique()))
+            if b_tr["label"].nunique() < 2 or len(b_tr) < 50:
+                print(f"[BIOME {biome}] skipped (insufficient class diversity or samples: {len(b_tr)})")
+                continue
+            print(f"\n=== Intra-Biome Model & LORO-CV: {biome} (regions={b_regs}) ===")
+            if len(b_regs) >= 2:
+                b_cv, b_cal = evaluate_loro_cv(b_tr, b_ev, num_cols=num_cols, c_reg=args.c_reg)
+                if eval_mode == "stratified_training_only":
+                    b_cal = {"preferred": "none", "note": "Stratified 50/50 sample only."}
+            else:
+                b_cv = {"note": f"Single stratum ({b_regs[0] if b_regs else 'none'}); spatial LORO unavailable inside biome."}
+                b_cal = {"preferred": "none", "note": "Single-region biome; requires >=2 strata for OOF calibration."}
+            b_model = SplineLogitModel(num_cols=num_cols, c_reg=args.c_reg).fit(b_tr)
+            b_payload = b_model.export_params(b_cv, calibration=b_cal)
+            b_payload["version"] = f"phase5_v3_biome_{biome}"
+            biome_models[biome] = b_payload
+            biome_eval_summary[biome] = b_cv
+        if biome_models:
+            payload["biome_models"] = biome_models
+            cv_summary["per_biome"] = biome_eval_summary
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    print(f"[SAVED] Calibrated Phase 4 parameters -> {args.out}")
+    print(f"[SAVED] Calibrated Phase 4/5 parameters -> {args.out}")
 
     backtest_report = {
         "model_version": payload["version"],
         "eval_mode": eval_mode,
         "features": num_cols,
+        "biome_stratified": bool(args.biome_stratified),
         "n_train_rows": int(len(train_df)),
         "n_eval_rows": int(len(eval_df)),
         "regions": sorted(train_df["region"].astype(str).unique().tolist()),
