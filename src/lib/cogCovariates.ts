@@ -1,4 +1,9 @@
-import { fromUrl, type GeoTIFF } from 'geotiff';
+import {
+  BaseClient,
+  BaseResponse,
+  fromCustomClient,
+  type GeoTIFF,
+} from 'geotiff';
 import {
   COG_BAND_SPECS,
   getCogBandUrls,
@@ -47,13 +52,53 @@ interface CovariatesManifest {
   layers?: Record<string, unknown> | string[];
 }
 
+class NoCacheFetchResponse extends BaseResponse {
+  private readonly response: Response;
+
+  constructor(response: Response) {
+    super();
+    this.response = response;
+  }
+
+  get status(): number {
+    return this.response.status;
+  }
+
+  getHeader(name: string): string | undefined {
+    return this.response.headers.get(name) ?? undefined;
+  }
+
+  async getData(): Promise<ArrayBuffer> {
+    return this.response.arrayBuffer();
+  }
+}
+
+class NoCacheRangeFetchClient extends BaseClient {
+  async request(options: RequestInit = {}): Promise<BaseResponse> {
+    // Bypass Chromium's sparse 206 HTTP disk cache (`ERR_CACHE_OPERATION_NOT_SUPPORTED`
+    // on immutable COG Range requests) while relying on GeoTIFF's in-memory BlockedSource.
+    const response = await fetch(this.url, {
+      headers: options.headers,
+      signal: options.signal,
+      cache: 'no-store',
+    });
+    return new NoCacheFetchResponse(response);
+  }
+}
+
 const tiffPromiseCache = new Map<string, Promise<GeoTIFF>>();
 const manifestCache = new Map<string, Promise<CovariatesManifest | null>>();
 
 function getCachedTiff(url: string): Promise<GeoTIFF> {
   let promise = tiffPromiseCache.get(url);
   if (!promise) {
-    promise = fromUrl(url, { allowFullFile: false }).catch((err) => {
+    const client = new NoCacheRangeFetchClient(url);
+    const options = {
+      allowFullFile: false,
+      blockSize: 65536,
+      cacheSize: 128,
+    } as Parameters<typeof fromCustomClient>[1];
+    promise = fromCustomClient(client, options).catch((err) => {
       tiffPromiseCache.delete(url);
       throw err;
     });
@@ -75,6 +120,7 @@ async function fetchCovariatesManifest(baseUrl: string): Promise<CovariatesManif
             : undefined;
         const res = await fetch(manifestUrl, {
           method: 'GET',
+          cache: 'no-cache',
           ...(timeoutSignal ? { signal: timeoutSignal } : {}),
         });
         if (!res.ok) return null;
@@ -201,6 +247,7 @@ async function readCogBandWithRetry(
   } catch (err) {
     // Evict potentially poisoned GeoTIFF IFD cache & retry once cleanly
     tiffPromiseCache.delete(url);
+    await new Promise((resolve) => setTimeout(resolve, 150));
     try {
       return await readCogBandRaster(url, bbox, width, height, nodata, resampleMethod);
     } catch {
