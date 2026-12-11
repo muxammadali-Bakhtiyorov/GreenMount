@@ -28,6 +28,11 @@ export interface MlModelParams2030 {
     isotonic_x?: readonly number[];
     isotonic_y?: readonly number[];
   };
+  loro_cv_metrics?: {
+    macro_roc_auc?: number;
+    macro_pr_auc?: number;
+    per_region?: Readonly<Record<string, { roc_auc?: number; pr_auc?: number }>>;
+  };
   biome_models?: Partial<Record<'montane' | 'tugai' | 'arid', MlModelParams2030>>;
 }
 
@@ -261,6 +266,47 @@ export function classifyPixelBiome(params: {
   return 'montane';
 }
 
+const BIOME_REGIONS: Record<BiomeModelKey, readonly string[]> = {
+  montane: ['arslanbob', 'baysun', 'charvak', 'chatkal_west', 'nuratau', 'zaamin'],
+  tugai: ['tugai_amudarya', 'tugai_syrdarya', 'tugai_zarafshan'],
+  arid: ['kyzylkum_saxaul', 'aralkum_saxaul'],
+};
+
+/**
+ * Selects a biome-specific sub-model only when it has >= 3 held-out LORO regions,
+ * valid calibration, and strictly outperforms the global pooled model across that
+ * biome's regions (prevents 2-region desert/tugai overfitting from degrading inference).
+ */
+export function selectModelParamsForBiome(
+  activeParams: MlModelParams2030,
+  biome: BiomeModelKey
+): { params: MlModelParams2030; isBiomeSubmodel: boolean } {
+  const sub = activeParams.biome_models?.[biome];
+  if (!sub || !sub.calibration?.preferred || sub.calibration.preferred === 'none') {
+    return { params: activeParams, isBiomeSubmodel: false };
+  }
+  const subPerRegion = sub.loro_cv_metrics?.per_region;
+  const subRoc = sub.loro_cv_metrics?.macro_roc_auc;
+  const nSubRegions = subPerRegion ? Object.keys(subPerRegion).length : 0;
+  if (nSubRegions < 3 || !isNum(subRoc)) {
+    return { params: activeParams, isBiomeSubmodel: false };
+  }
+  const globalPerRegion = activeParams.loro_cv_metrics?.per_region;
+  if (globalPerRegion) {
+    const biomeRocs = BIOME_REGIONS[biome]
+      .map((r) => globalPerRegion[r]?.roc_auc)
+      .filter((v): v is number => isNum(v));
+    if (biomeRocs.length > 0) {
+      const globalBiomeMeanRoc =
+        biomeRocs.reduce((acc, v) => acc + v, 0) / biomeRocs.length;
+      if (subRoc <= globalBiomeMeanRoc) {
+        return { params: activeParams, isBiomeSubmodel: false };
+      }
+    }
+  }
+  return { params: sub, isBiomeSubmodel: true };
+}
+
 /**
  * Raw score cutoffs used strictly to derive the aggregate summary Overall Risk Level badge,
  * separate from within-polygon quantile pixel coloring.
@@ -442,13 +488,18 @@ export function scoreNdviRasterClientSide(
       landcover: lcVal,
       distWaterM: distWaterVal,
     });
-    const biomeModel = activeParams.biome_models?.[pixelBiome];
-    const pixelParams = biomeModel ?? activeParams;
+    const { params: pixelParams } = selectModelParamsForBiome(activeParams, pixelBiome);
     const pixelIsCalibrated = Boolean(
       pixelParams.calibration?.preferred && pixelParams.calibration.preferred !== 'none'
     );
     const pixelUsesSpectral = pixelParams.num.includes('ndmi2025');
-    const hasNativeAridModel = Boolean(pixelBiome === 'arid' && biomeModel);
+    const isV3NativelyAridTrained = Boolean(
+      activeParams.version?.includes('v3') && activeParams.num.includes('msavi2025')
+    );
+    const hasNativeAridModel = Boolean(
+      pixelBiome === 'arid' &&
+        (pixelParams !== activeParams || isV3NativelyAridTrained)
+    );
 
     let s: number;
     if (hasFullCovariates && covariates) {
@@ -492,9 +543,12 @@ export function scoreNdviRasterClientSide(
         })
       );
     } else {
-      const memoKey =
-        (pixelBiome === 'montane' ? 0 : pixelBiome === 'tugai' ? 1_000_000 : 2_000_000) +
-        Math.round(val * 10000);
+      const msvBucket = Number.isFinite(validMsavi2)
+        ? Math.round((validMsavi2 + 1) * 2000) * 10000
+        : 0;
+      const biomeOffset =
+        pixelBiome === 'montane' ? 0 : pixelBiome === 'tugai' ? 100_000_000 : 200_000_000;
+      const memoKey = biomeOffset + msvBucket + Math.round((val + 1) * 5000);
       let cached = scoreMemo.get(memoKey);
       if (cached === undefined) {
         cached = riskScore(pixelParams, pixelRow({ ndvi: val, msavi2025: validMsavi2 }));
@@ -726,7 +780,9 @@ export function scoreNdviRasterClientSide(
     overallTier,
     samplePixels,
     isRelativeFallback: !hasFullCovariates,
-    imputedCovariates: hasFullCovariates ? 0 : 9,
+    imputedCovariates: hasFullCovariates
+      ? 0
+      : Math.max(0, activeParams.num.length - (ndmi ? 2 : 1)),
     minForestNdvi: minPixelNdvi,
     vegetationMode,
     springEphemeralWarning,

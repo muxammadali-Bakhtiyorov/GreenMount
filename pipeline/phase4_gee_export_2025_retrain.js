@@ -184,7 +184,7 @@ var s1Summer2020 = ee.ImageCollection('COPERNICUS/S1_GRD')
   .unmask(-6.5)
   .rename('s1_vh_vv_2020');
 
-var era5Spring2020 = ee.ImageCollection('ECMWF/ERA5_LAND/MONTHLY_AGGR')
+var era5Spring2020Native = ee.ImageCollection('ECMWF/ERA5_LAND/MONTHLY_AGGR')
   .filterDate('2020-03-01', '2020-06-01')
   .map(function (img) {
     var tC = img.select('temperature_2m').subtract(273.15);
@@ -193,9 +193,14 @@ var era5Spring2020 = ee.ImageCollection('ECMWF/ERA5_LAND/MONTHLY_AGGR')
     var ea = tdC.expression('0.61078 * exp((17.27 * td) / (td + 237.3))', { td: tdC });
     return es.subtract(ea).max(0).rename('vpd');
   })
-  .mean();
-var springVpd2020 = era5Spring2020
-  .unmask(era5Spring2020.focalMean(20000, 'circle', 'meters'))
+  .mean()
+  .reproject({ crs: 'EPSG:4326', scale: 11132 });
+var springVpd2020 = era5Spring2020Native
+  .unmask(
+    era5Spring2020Native
+      .focalMean({ radius: 3, kernelType: 'circle', units: 'pixels' })
+      .reproject({ crs: 'EPSG:4326', scale: 11132 })
+  )
   .multiply(100)
   .round()
   .divide(100)

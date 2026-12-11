@@ -99,24 +99,24 @@ A lightweight `uz_covariates_manifest.json` index lets the frontend verify avail
 - **National Ecological Reality (FAO FRA 2025 / UNECE):** Uzbekistan encompasses **38,942 km²** (**8.8%** of land area) of forest land—dominated by low-stature saxaul (*Haloxylon*) woodlands, semi-arid pistachio/almond ridges, riparian tugai, and large-scale Kyzylkum/Aralkum afforestation—with net forest area *increasing* (**+34.48 ha/yr** over 2015–2025). The primary threat is **canopy & rangeland degradation** (overgrazing, fuelwood/shrub uprooting, drought, hydrological stress), not tropical-style clear-cutting.
 - **Global Tree-Cover Mismatch (Hansen GFC):** Global Forest Watch (`Hansen >30%` canopy, `>5 m` height) recognizes only **~140 kha (`0.31%`)** of Uzbekistan as dense natural forest. Consequently, `uz_treecover2000_pct.tif` has a **`0.0%` median** across GreenMount's 7 training strata, and `uz_hansen_lossyear.tif` detects virtually no degradation in desert saxaul zones. GreenMount therefore models **canopy loss & vegetation degradation (`ΔNDVI ≤ -0.20`)** rather than global >30% tree-cover clearing alone.
 
-### 2. Live Polygon Model (`phase4_2025_v2_leakfree`)
-- **Model Family:** Natural cubic B-spline regularized logistic regression trained strictly without temporal leakage on **2020 → 2025 summer (Jun–Aug) transitions** (`n_train = 91,000`, `n_eval = 13,772` natural unstratified samples across **7 ecological regions** of Uzbekistan, gated to `ndvi2020 ≥ 0.45`).
-- **Features:**
-  - 9 continuous spline features: `ndvi2025`, `ndmi2025`, `ndvi_trend_5yr`, `elevation`, `aspect_sin`, `aspect_cos`, `dist_settlement_m`, `dist_cropland_m`, `treecover2000`.
-  - Structural & categorical terms: steep terrain indicator `qiyalik` (`slope ≥ 15°`), `protected_flag`, and ESA `landcover`.
-- **Cross-Region Generalization (7-Region Leave-One-Region-Out CV):**
-  - **Macro ROC-AUC:** `0.767` (`0.7674`) — strongest on montane strata (`zaamin` `0.857`, `baysun` `0.828`, `arslanbob` `0.803`, `charvak` `0.781`), weaker on lowland alluvial floodplains (`tugai_amudarya` `0.668`, `brier_raw 0.556`) and semi-arid ridges (`nuratau` `0.680`).
-  - **Macro PR-AUC:** `0.285` (`0.2852`)
-  - **Macro Top-10% Lift:** `2.86×`
-  - **Isotonic Calibration Brier Score:** `0.232 → 0.068` (`0.23174 → 0.06800`, with nested OOF sigmoid baseline `0.06864`).
-- **Adaptive Arid / Saxaul Regime (`0.12 ≤ NDVI < 0.45`):**
-  - Dense forest thresholds (`NDVI ≥ 0.45`) fail on Kyzylkum saxaul stands and desert shrublands. When polygon mean NDVI falls between `0.12` and `0.45`, GreenMount activates `arid_saxaul` mode: applying moisture-deficit (`NDMI`), negative multi-date NDVI slope, and low-cover canopy-edge weights (`< 0.24`, near the empirical `0.246` dense semi-arid threshold) while preserving quantile-based `p90` (`High`) hotspot ranking inside the ROI.
-  - **Empirical Arid Calibration Note:** Field-calibrated Uzbek rangeland studies place vegetation health breaks at **`NDVI < 0.05`** (bare/severely degraded), **`0.05–0.145`** (moderately degraded), **`0.145–0.246`** (sparse/low-degraded), and **`> 0.246`** (dense healthy semi-arid cover). Current v2 weights extrapolate below the `0.45` spline support and exclude `0.05–0.119` stands below the `0.12` floor; additionally, March–May spring ephemeral grass pulses can inflate NDVI relative to June–August woody baselines.
+### 2. Live Polygon Model (`phase5_2025_v3_biome_stratified`)
+- **Model Family:** Natural cubic B-spline regularized logistic regression trained strictly without temporal leakage on **2020 → 2025 transitions** (`n_train = 77,000`, `n_eval = 29,590` natural unstratified samples across **11 ecological strata** spanning Montane [`ndvi2020 ≥ 0.45`], Tugai [`ndvi2020 ≥ 0.25`], and Arid Saxaul [`ndvi2020 ≥ 0.08`, `msavi2020 ≥ 0.04`]).
+- **15 Continuous Features + Categorical/Binary Terms:**
+  - Spectral & Soil-Adjusted: `ndvi2025`, `ndmi2025`, `msavi2025`, `ndvi_trend_5yr`.
+  - Topographic & Access/Protection: `elevation`, `aspect_sin`, `aspect_cos`, `dist_settlement_m`, `dist_cropland_m`, `treecover2000`, `dist_water_m` (JRC GSW), `dist_roads_m` (OSM Geofabrik), `qiyalik` (`slope ≥ 15°`), `protected_flag`, ESA `landcover`.
+  - Radar & Spring Climate (`t0`): Sentinel-1 `s1_vh_vv_db`, ERA5-Land `spring_vpd_kpa`, CHIRPS `spring_precip_mm`.
+- **Cross-Region Generalization (11-Region Leave-One-Region-Out CV):**
+  - **Macro ROC-AUC:** `0.739` (`0.7394`) · **Macro PR-AUC:** `0.346` (`0.3463`, up from `0.285` in v2) · **Macro Top-10% Lift:** `2.62×`
+  - **OOF Calibration (Logit-Space Platt Scaling):** Brier **`0.323 → 0.120`** (`0.32312 → 0.11985`; macro per-region Brier `0.293 → 0.137`).
+  - **Per-Biome Highlights (Global Pooled v3):** Arid Saxaul (`kyzylkum_saxaul` ROC-AUC **`0.886`** / Lift `3.03×`; `aralkum_saxaul` ROC-AUC **`0.816`** / PR-AUC **`0.796`**), Montane (`zaamin` **`0.863`**, `baysun` `0.768`, `chatkal_west` `0.752`, `charvak` `0.746`), and Tugai (`tugai_amudarya` calibrated Brier improved **`0.556 → 0.143`**, ROC-AUC `0.643`; `tugai_syrdarya` `0.671`; `tugai_zarafshan` `0.646`).
+  - **Skill-Gated Biome Routing (`mlModel2030.ts`):** Isolated 2–3 region biome sub-models (`arid` `0.443`, `tugai` `0.574`, `montane` `0.719`) overfit cross-regional climate gradients when trained on single biomes; `selectModelParamsForBiome` therefore compares each branch's LORO-CV ROC-AUC against the global pooled baseline and routes to the stronger Global Pooled v3 weights automatically.
+- **Adaptive Arid / Saxaul Regime (`0.06 ≤ NDVI < 0.45` with MSAVI2 Guard):**
+  - Unlike v2 (which extrapolated montane `≥ 0.45` weights), v3 includes native 2020→2025 training coverage across `aralkum_saxaul` and `kyzylkum_saxaul` down to `ndvi2020 ≥ 0.08` (`MSAVI2 ≥ 0.04`), paired with spring VPD/precip, Sentinel-1 VH/VV backscatter, and March–May ephemeral caveats (`NDVI < 0.05` bare, `0.05–0.145` moderately degraded, `0.145–0.246` sparse shrub, `> 0.246` dense semi-arid cover).
 
 ### 3. Pre-Computed Static Regional Atlas (`v1`)
 - Covers **6 priority study regions**: *Arslanbob*, *Baysun* (held-out spatial test region), *Charvak*, *Chatkal West*, *Nuratau*, and *Tugai Amudarya* (`kyzylkum_saxaul` is excluded from the static atlas due to sparse historical sample density and handled dynamically in live polygon mode).
 - **Held-Out Regional Validation (`baysun`):** **ROC-AUC `0.882`**, **PR-AUC `0.451`** (vs. `0.067` random baseline; `5.84×` top-decile capture lift on held-out development/test evaluations).
-- **Important Interpretation Distinction:** Static v1 `risk_score` values represent **uncalibrated within-region rankings** for local triage and must not be compared numerically across different climatic zones. Live polygon scoring runs the calibrated `v2` model.
+- **Important Interpretation Distinction:** Static v1 `risk_score` values represent **uncalibrated within-region rankings** for local triage and must not be compared numerically across different climatic zones. Live polygon scoring runs the calibrated `v3` model.
 
 ### 4. Spectral Drought vs. Structural Clearing & Seasonal Norm
 - **SWIR NDMI Diagnostics (`/server/ndviAnalyze.ts`):** Uses Sentinel-2 NIR (`B8`) and SWIR (`B11`) to calculate Normalized Difference Moisture Index alongside NDVI slopes (`per 30d`), separating reversible canopy moisture stress / drought warnings from acute canopy loss (`dNDVI ≤ -0.20`).
@@ -124,24 +124,21 @@ A lightweight `uz_covariates_manifest.json` index lets the frontend verify avail
 
 ### Methodological Limitations & Epistemic Blind Spots
 - **Unverified Future Horizon:** 2025→2030 predictions cannot be empirically verified until 2030 satellite imagery exists; reported validation reflects historical 2020→2025 generalization.
-- **Definition of "Loss" vs. Gradual Degradation:** Training labels track acute NDVI drops (`ΔNDVI ≤ -0.20`), which capture multiple disturbances—severe drought, fire, grazing pressure, crop change, and felling—while under-sampling gradual canopy thinning (`-0.05` to `-0.18`).
-- **Unobserved Anthropogenic Drivers:** Static 30 m WorldCover/SRTM/WDPA covariates **do not directly observe** key local drivers documented in Uzbek field surveys: **unregulated livestock grazing** (*yaylov* herding outside mapped settlements), **manual fuelwood/saxaul uprooting**, **unplanned unpaved track/road networks**, **small-scale surface mining**, and **river-flow / groundwater drawdown** in tugai floodplains.
-- **Biome & Drought-Lag Approximations:** A single additive weight set is shared across montane forests and lowland tugai (`tugai_amudarya` LORO-CV `0.668`); same-window 5-year baselines do not yet model **spring drought carry-over (~44% of Central Asian vegetation loss)**, **multi-year cumulative drought lags**, or **VPD/precipitation anomalies**; and unconditional Hansen `lossyear` masking can hide post-disturbance coppice regrowth or recent saxaul afforestation.
+- **Definition of "Loss" vs. Gradual Degradation:** Labels track biome-tuned structural/moisture declines (montane `ΔNDVI ≤ -0.20`, tugai `ΔNDVI ≤ -0.15`, arid `ΔMSAVI2 ≤ -0.05`), capturing acute clearing and severe degradation while still under-sampling subtle `-0.05` thinning outside desert zones.
+- **Unobserved Anthropogenic Drivers:** Even with OSM road distance and JRC surface water added in v3, 30 m COGs **do not directly observe** livestock herding density (*yaylov*), manual saxaul uprooting rates, or groundwater piezometer depth in tugai floodplains (`tugai` ROC-AUC `0.64–0.67`).
 - **Triage, Not Area Forecast:** `High` tier (`top 10%` `p90`) highlights where field verification should go first; percentages of `High` / `Elevated` pixels are priority triage shares, not guaranteed hectares of future loss.
 
 ---
 
-## v3 Research Roadmap (Impact vs. Effort)
+## v3 Architecture Status (Completed in Phase 5)
 
-To transition GreenMount from a mountain-calibrated prototype into a scientifically calibrated forest and rangeland monitoring system across all Uzbek biomes, the v3 roadmap targets five prioritized upgrades:
-
-| Priority | New Data & Methodological Upgrade | Ecological Gap Addressed | Expected Impact & Effort |
-| :---: | :--- | :--- | :--- |
-| **1** | **Biome-stratified models** (or `biome × predictor` interactions) in `phase4_train_2025_model.py`: separate branches for montane, tugai floodplain, and arid saxaul (trained down to `ndvi2020 ≥ 0.08` on summer `MSAVI2`) | Eliminates `tugai_amudarya` calibration failure (`brier_raw 0.556`, AUC `0.668`) and stops extrapolating `≥ 0.45` montane weights onto saxaul (`0.12–0.44`) | **Very High Impact / Medium Effort** (reuses existing GEE + R2 stack) |
-| **2** | **Spring & multi-year climate lags:** ERA5-Land VPD (`~0.1°`, ~9–11 km), CHIRPS v3 precipitation (`0.05°`, ~5.5 km), and 1–2 yr NDVI lags | Captures the `44.03%` spring-drought share of vegetation loss, `55.18%` of resilience variance explained by precip + VPD, and soil-moisture sensitivity (`0.69`) | **Very High Impact / Medium Effort** (compact coarse-grid monthly COGs, minimal R2 load) |
-| **3** | **Sentinel-1 C-band SAR backscatter** (`VV`, `VH`, `VH/VV` & `RVI`; `5×20 m`, 6–12 days) in GEE retraining and live triage | Separates woody shrub/tree volume (shrub AGB `R²` up to `0.89–0.90` in multi-sensor schemes) from spring ephemerals and sand brightness | **High Impact / Medium-High Effort** (requires S1 compositing in GEE or STAC queries) |
-| **4** | **OSM unpaved road/track density** & **30 m JRC Global Surface Water v1.4/v1.5** (`occurrence`, `seasonality`, channel distance) on R2 | Proxies saxaul haulage & informal tracks, plus channel watering/floodplain dynamics for `tugai_amudarya` | **High Impact / Low-Medium Effort** (static 30 m COGs via `phase2_colab_cog_to_r2.py`) |
-| **5** | **Soil-invariant `ΔMSAVI2` & fractional woody cover** (`Dynamic World` `trees + shrub_and_scrub`) replacing `ΔNDVI ≤ -0.20` | Eliminates bright soil background bias and NDVI saturation in sparse Kyzylkum and Nuratau shrublands | **Medium-High Impact / Medium Effort** (requires v3 GEE label export) |
+| Component | Implemented Data & Methodological Upgrade | Measured Ecological & Validation Impact | Status |
+| :---: | :--- | :--- | :---: |
+| **1** | **11-Stratum Multi-Biome Training + LORO Skill Gate** (`montane`, `tugai`, `arid` down to `ndvi2020 ≥ 0.08`, `msavi2020 ≥ 0.04`) | Eliminated `tugai_amudarya` calibration failure (`Brier 0.556 → 0.143`) and added native arid skill (`kyzylkum 0.886`, `aralkum 0.816` ROC-AUC); skill gate guards against 2-region overfitting | **Shipped (v3)** |
+| **2** | **Spring VPD & Precipitation** (`ECMWF/ERA5_LAND` & `UCSB-CHG/CHIRPS/DAILY` via R2 COGs + GEE retraining) | Integrated March–May VPD (`kPa`) & precipitation (`mm`) directly into spline risk weights (`macro PR-AUC 0.285 → 0.346`) | **Shipped (v3)** |
+| **3** | **Sentinel-1 C-band SAR Backscatter** (`COPERNICUS/S1_GRD` summer `VH - VV` dB via R2 COG & GEE) | Adds woody structure signal less sensitive to bright desert sand than NDVI alone | **Shipped (v3)** |
+| **4** | **OSM Road Proximity & JRC Surface Water Distance** (`uz_dist_roads_m.tif` & `uz_dist_water_m.tif` 30 m R2 COGs) | Captures access pressure corridors in saxaul zones and floodplain channel proximity in tugai basins | **Shipped (v3)** |
+| **5** | **Soil-Adjusted `MSAVI2` Guard & Targets** (summer `MSAVI2` feature + `ΔMSAVI2 ≤ -0.05` arid target) | Removes bright-sand soil background bias below `NDVI 0.12` | **Shipped (v3)** |
 
 ### v3 Calibration & Spatial-Harmonization Requirements
 - **Orographic Precipitation Control (`MSWEP 0.1°` vs. `CHIRPS v3`):** Validation studies in mountainous terrain show CHIRPS products underestimate orographic precipitation at higher elevations; for Uzbekistan's mountain nodes (*Zaamin*, *Baysun*, *Charvak*, *Chatkal West*, *Arslanbob*), CHIRPS bias must be controlled or replaced with ensemble **MSWEP (`0.1°`)** while keeping climate grids at native coarse resolution (bilinearly sampled for inter-annual calibration rather than upsampled into artificial 30 m R2 tiles).

@@ -231,18 +231,18 @@ export const translations = {
     guideSubtitle: 'GreenMount 2025→2030 Vegetation Loss Risk & Live Sentinel-2 NDVI',
     guideSec1Title: '01. Dataset Scope & Loss Definition (2025→2030)',
     guideSec1Body:
-      'Per FAO FRA 2025 / UNECE, Uzbekistan holds 38,942 km² (8.8% of land area) of forest land—largely low-canopy saxaul, arid ridges, and net-expanding Aralkum/Kyzylkum plantations (+34.48 ha/yr)—whereas Hansen >30% tree cover captures only ~140 kha (0.31%, 0% median across our 7 training strata). GreenMount therefore tracks canopy loss and degradation (NDVI drop ≥ 0.20: drought, grazing, fire, crop change, felling) rather than global >30% clear-cutting. kyzylkum_saxaul is excluded from the static 6-region atlas, while sparse arid polygons (0.06 ≤ NDVI < 0.45 with MSAVI2 guard) run in live map mode.',
+      'Per FAO FRA 2025 / UNECE, Uzbekistan holds 38,942 km² (8.8% of land area) of forest land—largely low-canopy saxaul, arid ridges, and net-expanding Aralkum/Kyzylkum plantations (+34.48 ha/yr)—whereas Hansen >30% tree cover captures only ~140 kha (0.31%, 0% median across our 11 training strata). GreenMount tracks canopy loss and biome-specific degradation (montane ΔNDVI ≤ -0.20, tugai ΔNDVI ≤ -0.15, arid ΔMSAVI2 ≤ -0.05) rather than global >30% clear-cutting. kyzylkum_saxaul is excluded from the static 6-region atlas, while sparse arid zones run natively in live v3 map mode down to NDVI 0.06.',
     guideSec2Title: '02. Column Definitions, Tiers & Caveats',
     guideSec2Body1:
-      'Static 1 km 6-region atlas: risk_score is an uncalibrated v1 within-region ranking index (do not compare directly across climatic zones). Live polygon analysis (v2): isotonically calibrated 5-year canopy-loss probability (Brier 0.232 → 0.068 on LORO-CV), while map coloring & hotspots highlight the relative top 10% (p90) inside the polygon. Indicative baseline rate (indicative_loss_share) is historical only, not a forecast.',
+      'Static 1 km 6-region atlas: risk_score is an uncalibrated v1 within-region ranking index (do not compare directly across climatic zones). Live polygon analysis (v3): calibrated 5-year canopy-loss probability (OOF Brier 0.323 → 0.120 via logit-space Platt scaling), while map coloring & hotspots highlight the relative top 10% (p90) inside the polygon. Indicative baseline rate (indicative_loss_share) is historical only, not a forecast.',
     guideSec2Body2:
-      'Held-out static atlas region (baysun): PR-AUC 0.451 vs 0.067 baseline, ROC-AUC 0.882. Live 7-region Phase 4 v2 LORO-CV: ROC-AUC 0.767, PR-AUC 0.285, Top-10% Lift 2.86× (strongest in montane zaamin 0.857 / baysun 0.828; weaker in alluvial tugai_amudarya 0.668, Brier 0.556). Important: 2025→2030 scores are unverified until 2030 imagery exists.',
-    guideSec3Title: '03. Live Sentinel-2 NDVI & Nationwide 30 m R2 Inference',
+      'Held-out static atlas region (baysun): PR-AUC 0.451 vs 0.067 baseline, ROC-AUC 0.882. Live 11-region Phase 5 v3 LORO-CV (n=29,590 eval): ROC-AUC 0.739, PR-AUC 0.346, Top-10% Lift 2.62× (kyzylkum_saxaul 0.886, zaamin 0.863, aralkum_saxaul 0.816 / PR-AUC 0.796; tugai_amudarya calibrated Brier improved 0.556 → 0.143). Important: 2025→2030 scores are unverified until 2030 imagery exists.',
+    guideSec3Title: '03. Live Sentinel-2 & Nationwide 30 m v3 R2 Inference',
     guideSec3Body:
-      'Any drawn rectangle or polygon triggers live Sentinel-2 NDVI/NDMI screening paired with 8 nationwide 30 m R2 COG layers (elevation, slope, aspect, ESA WorldCover, Hansen tree cover 2000, WDPA protected areas, settlement distance, cropland distance) directly in your browser. Note: static covariates do not directly measure livestock grazing density, fuelwood/saxaul uprooting, unpaved track networks, surface mining, or river-flow drawdown.',
-    guideSec4Title: '04. Ecological Limits & v3 Research Roadmap',
+      'Any drawn rectangle or polygon triggers live Sentinel-2 NDVI, NDMI & soil-adjusted MSAVI2 screening paired with 13 nationwide 30 m R2 COG layers (elevation, slope, aspect, ESA WorldCover, Hansen treecover2000 & lossyear, WDPA, settlement, cropland, OSM roads & JRC water distance, Sentinel-1 VH/VV SAR, ERA5 spring VPD, and CHIRPS spring precipitation). Static COGs still omit direct livestock grazing counts and groundwater depth.',
+    guideSec4Title: '04. Ecological Limits & Next-Stage Improvements',
     guideSec4Body:
-      'Field-calibrated Uzbek rangeland breaks sit at NDVI < 0.05 (bare), 0.05–0.145 (moderately degraded), 0.145–0.246 (sparse/low-degraded), and > 0.246 (dense semi-arid cover); spring ephemerals (Mar–May) can also inflate NDVI relative to June–August training composites. Planned v3 upgrades: (1) biome-stratified models (montane, tugai, arid down to NDVI 0.08 on summer MSAVI2); (2) ERA5-Land VPD + CHIRPS v3 / MSWEP 0.1° spring & multi-year drought lags; (3) Sentinel-1 SAR (VV/VH/RVI with σ⁰_soil & RTC gamma0 calibration); (4) OSM unpaved tracks + JRC Global Surface Water; (5) ΔMSAVI2 + Dynamic World targets.',
+      'Field-calibrated Uzbek rangeland breaks sit at NDVI < 0.05 (bare), 0.05–0.145 (moderately degraded), 0.145–0.246 (sparse/low-degraded), and > 0.246 (dense semi-arid cover). Global pooled v3 weights currently outperform isolated 2–3 region biome branches in LORO-CV and are selected automatically via an out-of-fold skill gate; spring ephemerals (Mar–May) still call for summer re-checks.',
     sharedMapNote:
       'Note: Both the 2025→2030 Risk Atlas and Current NDVI share the same interactive map and Sentinel-2 imagery engine.',
     allRegions: 'All Regions',
@@ -269,7 +269,7 @@ export const translations = {
     chartTiersTitle: '1 km Cell Tier Counts by Region (Low / Medium / Elevated / High)',
     methodologyBannerTitle: 'Methodology, Validation & Caveats',
     methodologyBannerBody:
-      'Loss = NDVI drop ≥ 0.20 (drought, grazing, fire, crop change, felling). Static 1 km atlas uses uncalibrated v1 within-region ranks; live polygon scoring uses isotonically calibrated v2 5-yr loss probabilities (Brier 0.232 → 0.068) with p90 within-polygon map coloring. Verified on held-out baysun (PR-AUC 0.451, ROC-AUC 0.882); 2025→2030 outcomes unverified until 2030.',
+      'Static 1 km atlas uses uncalibrated v1 within-region ranks; live polygon scoring runs the 11-region Phase 5 v3 leak-free model (15 covariates incl. MSAVI2, S1 SAR, ERA5 VPD, CHIRPS precip, OSM roads & JRC water; OOF Brier 0.323 → 0.120; LORO-CV ROC-AUC 0.739, PR-AUC 0.346) with p90 within-polygon map coloring. Verified on held-out baysun (PR-AUC 0.451, ROC-AUC 0.882); 2025→2030 outcomes unverified until 2030.',
     readFullGuide: 'Full Methodology',
     focusRegion: 'Focus Region',
     clearRegionFilter: 'Show All 6 Regions',
@@ -310,7 +310,7 @@ export const translations = {
     protectedInsideLabel: 'Overlaps WDPA protected boundary',
     protectedOutsideLabel: 'Outside WDPA protected boundary',
     nonProbabilityCaveat:
-      'Live v2 polygon analysis estimates isotonically calibrated 5-year vegetation loss probability (Brier 0.232 → 0.068 LORO-CV); map coloring highlights the relative top-10% (p90) inside the polygon. Static 1 km atlas scores are uncalibrated v1 within-region ranks. Loss includes clearing, drought, grazing, fire, or crop change.',
+      'Live v3 polygon analysis estimates calibrated 5-year vegetation loss probability (OOF Brier 0.323 → 0.120, 11-region LORO-CV ROC-AUC 0.739 / PR-AUC 0.346); map coloring highlights the relative top-10% (p90) inside the polygon. Static 1 km atlas scores are uncalibrated v1 within-region ranks.',
     hotspotDriverCol: 'Primary Driver',
     causeProtectedCore: 'Inside Protected Area',
     causeSettlementEdge: 'Near settlement / fuelwood & grazing halo',
@@ -349,7 +349,7 @@ export const translations = {
     ndviTrend5yrLabel: '5-yr NDVI slope',
     activeModelStatusTitle: 'Active Model Weights & Validation Caveat',
     activeModelStatusBody:
-      'Live browser scoring runs Phase 4 leak-free weights (phase4_2025_v2_leakfree) combining 2025 Sentinel-2 NDVI, NDMI, 5-yr NDVI slope, and 8 30 m R2 layers with isotonic calibration (Brier 0.232 → 0.068; 7-region LORO-CV ROC-AUC 0.767, PR-AUC 0.285, Top-10% Lift 2.86×). Caveats: 2025→2030 outcomes are unverified until 2030 imagery exists; arid/saxaul mode (0.06 ≤ NDVI < 0.45) extrapolates below the 0.45 training floor; tugai_amudarya shows lower LORO-CV skill (0.668) than montane zones; and static covariates omit livestock grazing, fuelwood uprooting, unpaved roads, and groundwater drawdown.',
+      'Live browser scoring runs Phase 5 v3 leak-free weights (phase5_2025_v3_biome_stratified) combining 2025 Sentinel-2 NDVI, NDMI, MSAVI2, 5-yr NDVI slope, and 13 30 m R2 COG layers (terrain, ESA WorldCover, Hansen, WDPA, settlement/cropland/OSM road/JRC water distances, Sentinel-1 VH/VV, ERA5 spring VPD, CHIRPS spring precip) with logit Platt calibration (Brier 0.323 → 0.120; 11-region LORO-CV ROC-AUC 0.739, PR-AUC 0.346, Top-10% Lift 2.62×; Kyzylkum 0.886, Zaamin 0.863, Aralkum 0.816). Caveats: 2025→2030 outcomes remain unverified until 2030 imagery exists; tugai ROC-AUC (0.64–0.67) stays modest without groundwater-depth data; and livestock headcounts are not directly observed.',
     legendMeanRisk: 'Mean Risk',
     legendMedianRisk: 'Median Risk',
     legendIndicativeBaseline: 'Indicative Baseline',
@@ -673,18 +673,18 @@ export const translations = {
     guideSubtitle: 'GreenMount 2025→2030: прогноз риска потери лесов и Sentinel-2 NDVI',
     guideSec1Title: '01. Охват данных и определение потерь (2025→2030)',
     guideSec1Body:
-      'По данным ФАО FRA 2025 / ЕЭК ООН, лесной фонд Узбекистана составляет 38 942 км² (8,8% территории, преимущественно саксаульники, аридные редколесья и посадки в Приаралье/Кызылкуме с чистым приростом +34,48 га/год), тогда как глобальный порог Hansen (>30% сомкнутости) фиксирует лишь ~140 тыс. га (0,31%, медиана 0% в обучающей выборке). Поэтому GreenMount оценивает деградацию и потерю полога (спад NDVI ≥ 0.20: засуха, выпас, пожары, смена культур, рубки), а не только сплошные рубки. Кызылкум исключён из статического атласа, а аридный режим (0.06 ≤ NDVI < 0.45 с фильтром MSAVI2) работает в живом анализе.',
+      'По данным ФАО FRA 2025 / ЕЭК ООН, лесной фонд Узбекистана составляет 38 942 км² (8,8% территории, преимущественно саксаульники, аридные редколесья и посадки в Приаралье/Кызылкуме с чистым приростом +34,48 га/год), тогда как глобальный порог Hansen (>30% сомкнутости) фиксирует лишь ~140 тыс. га (0,31%, медиана 0% в выборке). GreenMount оценивает потерю и деградацию покрова по биом-порогам (горы ΔNDVI ≤ -0.20, тугаи ΔNDVI ≤ -0.15, аридная зона ΔMSAVI2 ≤ -0.05). Кызылкум исключён из статического атласа, а в живом режиме v3 саксаульники обучены напрямую до NDVI 0.08.',
     guideSec2Title: '02. Значения колонок, классы и ограничения',
     guideSec2Body1:
-      'Статический 1 км атлас 6 регионов: risk_score — некалиброванный v1-индекс ранжирования внутри региона (нельзя напрямую сравнивать между климатическими зонами). Живой анализ полигона (v2): изотонически откалиброванная оценка 5-летней вероятности деградации полога (Brier 0.232 → 0.068 на LORO-CV), при этом заливка карты и очаги выделяют относительные топ-10% (p90) внутри полигона. Историческая доля потерь indicative_loss_share не является прогнозом.',
+      'Статический 1 км атлас 6 регионов: risk_score — некалиброванный v1-индекс ранжирования внутри региона. Живой анализ полигона (v3): калиброванная 5-летняя вероятность деградации покрова (OOF Brier 0.323 → 0.120 через логит-калибровку Платта), при этом заливка карты выделяет относительные топ-10% (p90) внутри полигона.',
     guideSec2Body2:
-      'Независимый регион статического атласа (Байсун): PR-AUC 0.451 против 0.067 базы, ROC-AUC 0.882. LORO-CV модели v2 по 7 регионам: ROC-AUC 0.767, PR-AUC 0.285, Top-10% Lift 2.86× (выше всего в горах: Заамин 0.857, Байсун 0.828; ниже в пойме tugai_amudarya 0.668, Brier 0.556). Прогнозы 2025→2030 не верифицированы до появления снимков 2030 года.',
-    guideSec3Title: '03. Живой Sentinel-2 NDVI и 30 м инференс по всей стране (R2 COG)',
+      'Независимый регион статического атласа (Байсун): PR-AUC 0.451 против 0.067 базы, ROC-AUC 0.882. Живая модель Phase 5 v3 на 11 регионах (LORO-CV, n=29 590): ROC-AUC 0.739, PR-AUC 0.346, Top-10% Lift 2.62× (Кызылкум 0.886, Заамин 0.863, Аралкум 0.816 / PR-AUC 0.796; Brier в тугаях Амударьи снижен с 0.556 до 0.143). Факт 2025→2030 не верифицирован до снимков 2030 года.',
+    guideSec3Title: '03. Живой Sentinel-2 и 30 м инференс v3 по всей стране (R2 COG)',
     guideSec3Body:
-      'Любой полигон на карте запускает живой расчёт Sentinel-2 NDVI/NDMI в сочетании с 8 национальными 30 м слоями R2 (высота, уклон, экспозиция, ESA WorldCover, Hansen treecover2000, ООПТ WDPA, дистанции до поселений и пашен) прямо в браузере. Важно: статичные слои не измеряют напрямую нерегулируемый выпас скота, выкорчёвку саксаула на топливо, грунтовые дороги, локальную добычу и сработку грунтовых вод.',
-    guideSec4Title: '04. Экологические границы и дорожная карта v3',
+      'Любой полигон запускает расчёт Sentinel-2 NDVI, NDMI и почвенно-инвариантного MSAVI2 вместе с 13 национальными 30 м слоями R2 (рельеф, уклон, экспозиция, WorldCover, Hansen treecover2000/lossyear, WDPA, дистанции до поселений, пашен, дорог OSM и воды JRC, радар Sentinel-1 VH/VV, весенний VPD ERA5 и осадки CHIRPS).',
+    guideSec4Title: '04. Экологические границы и статус v3',
     guideSec4Body:
-      'Эмпирические пороги деградации пастбищ и саксаульников Узбекистана: NDVI < 0.05 (оголённый), 0.05–0.145 (умеренно деградированный), 0.145–0.246 (разреженный), > 0.246 (здоровый покров); весенние эфемеры (март–май) могут завышать NDVI к летнему обучению (июнь–август). План v3: (1) биом-стратифицированные модели (горы, тугаи, саксаул от NDVI 0.08 по летнему MSAVI2); (2) весенние и многолетние лаги VPD ERA5-Land + осадки CHIRPS v3 / MSWEP 0.1°; (3) радар Sentinel-1 SAR (VV/VH/RVI с калибровкой σ⁰_soil и RTC gamma0); (4) грунтовые дороги OSM + JRC Global Surface Water; (5) ΔMSAVI2 + Dynamic World.',
+      'Эмпирические пороги пастбищ и саксаульников Узбекистана: NDVI < 0.05 (оголённый), 0.05–0.145 (умеренно деградированный), 0.145–0.246 (разреженный), > 0.246 (здоровый покров). Общая модель v3 (11 регионов) превосходит изолированные 2–3-регионные подветви по LORO-CV и выбирается автоматически через шлюз качества; весной (март–май) возможен вклад эфемеров.',
     sharedMapNote:
       'Примечание: режим «Атлас риска 2025→2030» и «Текущий NDVI» используют единую карту и движок Sentinel-2.',
     allRegions: 'Все регионы',
@@ -711,7 +711,7 @@ export const translations = {
     chartTiersTitle: 'Количество 1 км ячеек по классам риска (Низкий / Средний / Повышенный / Высокий)',
     methodologyBannerTitle: 'Методология, валидация и ограничения',
     methodologyBannerBody:
-      'Потеря = спад NDVI ≥ 0.20 (засуха, выпас, пожары, смена культур и рубки). Статический 1 км атлас 6 регионов — некалиброванный v1-индекс ранжирования внутри региона; живой анализ полигона (v2) оценивает изотонически откалиброванную 5-летнюю вероятность потери покрова (Brier 0.232 → 0.068) с выделением топ-10% (p90) на карте. Проверено на Байсуне (PR-AUC 0.451, ROC-AUC 0.882).',
+      'Статический 1 км атлас — некалиброванный v1-индекс внутри региона; живой анализ запускает 11-регионную модель Phase 5 v3 без утечки данных (15 признаков: MSAVI2, Sentinel-1 SAR, VPD ERA5, осадки CHIRPS, дороги OSM и вода JRC; OOF Brier 0.323 → 0.120; LORO-CV ROC-AUC 0.739, PR-AUC 0.346) с выделением топ-10% (p90). Проверено на Байсуне (PR-AUC 0.451, ROC-AUC 0.882).',
     readFullGuide: 'Подробнее о методе',
     focusRegion: 'Показать на карте',
     clearRegionFilter: 'Все 6 регионов',
@@ -752,7 +752,7 @@ export const translations = {
     protectedInsideLabel: 'Пересекается с границей ООПТ WDPA',
     protectedOutsideLabel: 'Вне границ ООПТ WDPA',
     nonProbabilityCaveat:
-      'Живой анализ полигона (v2) оценивает изотонически откалиброванную 5-летнюю вероятность потери покрова (Brier 0.232 → 0.068 на LORO-CV); заливка карты и очаги выделяют относительные топ-10% (p90) внутри полигона. Статический 1 км атлас 6 регионов использует некалиброванный v1-индекс внутри региона. Потеря NDVI/NDMI может отражать как рубки, так и засуху, выпас, пожары или смену сельхозкультур.',
+      'Живой анализ полигона (v3) оценивает калиброванную 5-летнюю вероятность деградации покрова (OOF Brier 0.323 → 0.120, LORO-CV на 11 регионах: ROC-AUC 0.739, PR-AUC 0.346); заливка карты выделяет относительные топ-10% (p90) внутри полигона. Статический 1 км атлас использует некалиброванный v1-индекс.',
     hotspotDriverCol: 'Основной фактор',
     causeProtectedCore: 'Внутри ООПТ',
     causeSettlementEdge: 'У поселений / зона выпаса и заготовки',
@@ -791,7 +791,7 @@ export const translations = {
     ndviTrend5yrLabel: '5-лет. тренд NDVI',
     activeModelStatusTitle: 'Активные веса модели и статус калибровки',
     activeModelStatusBody:
-      'В браузере активна модель Phase 4 без утечки данных (phase4_2025_v2_leakfree): Sentinel-2 NDVI 2025, NDMI 2025, 5-летний тренд NDVI и 8 30 м слоёв R2 с изотонической калибровкой (Brier 0.232 → 0.068; LORO-CV по 7 регионам: ROC-AUC 0.767, PR-AUC 0.285, Top-10% Lift 2.86×). Ограничения: факт 2025→2030 не верифицирован до снимков 2030 г.; аридный режим (0.06 ≤ NDVI < 0.45) экстраполирует за пределы обучения (≥ 0.45); в пойме tugai_amudarya качество ниже (AUC 0.668); статичные слои не учитывают выпас скота, выкорчёвку саксаула, грунтовые дороги и уровень грунтовых вод.',
+      'В браузере активна модель Phase 5 v3 без утечки данных (phase5_2025_v3_biome_stratified): Sentinel-2 NDVI, NDMI, MSAVI2, 5-летний тренд NDVI и 13 30 м слоёв R2 (рельеф, WorldCover, Hansen, WDPA, дистанции до поселений, пашен, дорог OSM и воды JRC, Sentinel-1 VH/VV, весенний VPD ERA5 и осадки CHIRPS) с логит-калибровкой Платта (Brier 0.323 → 0.120; LORO-CV по 11 регионам: ROC-AUC 0.739, PR-AUC 0.346, Lift 2.62×; Кызылкум 0.886, Заамин 0.863, Аралкум 0.816). Ограничения: факт 2025→2030 не верифицирован до снимков 2030 г.; качество в тугаях (0.64–0.67) ограничено без данных об уровне грунтовых вод; поголовье скота напрямую не наблюдается.',
     legendMeanRisk: 'Средний риск',
     legendMedianRisk: 'Медианный риск',
     legendIndicativeBaseline: 'Базовый фон',
@@ -1116,18 +1116,18 @@ export const translations = {
     guideSubtitle: "GreenMount 2025→2030 O'simlik Yo'qotish Xavfi va Jonli NDVI",
     guideSec1Title: "01. Ma'lumotlar Qamrovi va Yo'qotish Ta'rifi (2025→2030)",
     guideSec1Body:
-      "FAO FRA 2025 / UNECE ma'lumotlariga ko'ra, O'zbekiston o'rmon fondi 38 942 km² ni (hududning 8.8%, asosan saksovulzorlar, tog' siyrak o'rmonlari va Orolbo'yi/Qizilqum ekishlari, yillik sof o'sish +34.48 ga/yil) tashkil etadi; Hansen >30% daraxt qoplami esa atigi ~140 ming ga (0.31%, o'quv tanlanmada mediana 0%) ni ko'rsatadi. Shu bois GreenMount qoplam degradatsiyasi va yo'qotishini (NDVI ≥ 0.20 pasayishi: qurg'oqchilik, yaylov, yong'in, ekin almashinuvi, kesish) baholaydi. kyzylkum_saxaul statik atlasdan chiqarilgan, jonli xaritada esa MSAVI2 filtrli 0.06–0.45 arid rejimi ishlaydi.",
+      "FAO FRA 2025 / UNECE ma'lumotlariga ko'ra, O'zbekiston o'rmon fondi 38 942 km² ni (hududning 8.8%, asosan saksovulzorlar, tog' siyrak o'rmonlari va Orolbo'yi/Qizilqum ekishlari, yillik sof o'sish +34.48 ga/yil) tashkil etadi; Hansen >30% daraxt qoplami esa atigi ~140 ming ga (0.31%, o'quv tanlanmada mediana 0%) ni ko'rsatadi. GreenMount biomga mos degradatsiyani (tog' ΔNDVI ≤ -0.20, to'qay ΔNDVI ≤ -0.15, arid ΔMSAVI2 ≤ -0.05) baholaydi; jonli v3 xaritada saksovulzorlar NDVI 0.08 gacha bevosita o'qitilgan.",
     guideSec2Title: '02. Ustunlar, Darajalar va Cheklovlar',
     guideSec2Body1:
-      "Statik 1 km 6 hududli atlas: risk_score — kalibrlanmagan v1 hudud ichidagi reyting indeksi (turli iqlim zonalari orasida solishtirmang). Jonli poligon tahlili (v2): izotonik kalibrlangan 5 yillik qoplam yo'qotish ehtimoli (Brier 0.232 → 0.068 LORO-CV da), xarita bo'yoqlari esa poligon ichidagi nisbiy top-10% (p90) ni ko'rsatadi. indicative_loss_share faqat tarixiy ko'rsatkich bo'lib, prognoz emas.",
+      "Statik 1 km 6 hududli atlas: risk_score — kalibrlanmagan v1 reyting indeksi. Jonli poligon tahlili (v3): kalibrlangan 5 yillik qoplam yo'qotish ehtimoli (OOF Brier 0.323 → 0.120 logit Platt kalibrlash orqali), xarita bo'yoqlari esa poligon ichidagi nisbiy top-10% (p90) ni ko'rsatadi.",
     guideSec2Body2:
-      "Statik atlasning sinov hududi (baysun): PR-AUC 0.451 (0.067 bazaga nisbatan), ROC-AUC 0.882. Jonli 7 hududli Phase 4 v2 LORO-CV: ROC-AUC 0.767, PR-AUC 0.285, Top-10% Lift 2.86× (tog'li zaamin 0.857 / baysun 0.828 da yuqori; tugai_amudarya da pastroq 0.668, Brier 0.556). 2025→2030 ballari 2030-yilgi tasvirlar chiqmaguncha tasdiqlanmagan.",
-    guideSec3Title: "03. Jonli Sentinel-2 NDVI va O'zbekiston Bo'ylab 30 m R2 Modeli",
+      "Statik atlasning sinov hududi (baysun): PR-AUC 0.451 (0.067 bazaga nisbatan), ROC-AUC 0.882. Jonli 11 hududli Phase 5 v3 LORO-CV (n=29,590): ROC-AUC 0.739, PR-AUC 0.346, Top-10% Lift 2.62× (Qizilqum 0.886, Zomin 0.863, Orolqum 0.816 / PR-AUC 0.796; tugai_amudarya Brier 0.556 → 0.143). 2025→2030 ballari 2030 tasvirlari chiqmaguncha tasdiqlanmagan.",
+    guideSec3Title: "03. Jonli Sentinel-2 va O'zbekiston Bo'ylab 30 m v3 R2 Modeli",
     guideSec3Body:
-      "Istalgan to'rtburchak yoki ko'pburchak jonli Sentinel-2 NDVI/NDMI tahlilini Cloudflare R2 dagi 8 ta 30 m qatlam (balandlik, qiyalik, ekspozitsiya, ESA WorldCover, treecover2000, WDPA, aholi punkti va ekinzor masofalari) bilan brauzerda birlashtiradi. Eslatma: statik qatlamlar tartibsiz chorva boqish, o'tin/saksovul kovlash, tuproq yo'llar tarmog'i, kichik konchilik va daryo/yerosti suv sathining pasayishini bevosita o'lchamaydi.",
-    guideSec4Title: "04. Ekologik Cheklovlar va v3 Tadqiqot Rejasi",
+      "Istalgan poligon jonli Sentinel-2 NDVI, NDMI va MSAVI2 tahlilini R2 dagi 13 ta 30 m qatlam (balandlik, qiyalik, ekspozitsiya, WorldCover, Hansen treecover2000/lossyear, WDPA, aholi punkti, ekinzor, OSM yo'llar va JRC suv masofalari, Sentinel-1 VH/VV SAR, ERA5 bahorgi VPD, CHIRPS bahorgi yog'in) bilan birlashtiradi.",
+    guideSec4Title: "04. Ekologik Cheklovlar va v3 Holati",
     guideSec4Body:
-      "O'zbekiston yaylov va saksovulzorlarining dala kalibrlangan NDVI chegaralari: < 0.05 (ochiq yer), 0.05–0.145 (o'rtacha degradatsiya), 0.145–0.246 (siyrak), > 0.246 (zich yarim cho'l qoplami); bahorgi efemerlar (mart–may) yozgi (iyun–avgust) modelga nisbatan NDVI ni oshirib ko'rsatishi mumkin. v3 rejasi: (1) biom bo'yicha alohida modellar (tog', to'qay, saksovul — yozgi MSAVI2 da 0.08 dan); (2) ERA5-Land VPD + CHIRPS v3 / MSWEP 0.1° bahorgi va ko'p yillik qurg'oqchilik laglari; (3) Sentinel-1 SAR (VV/VH/RVI, σ⁰_soil va RTC gamma0); (4) OSM tuproq yo'llar + JRC Global Surface Water; (5) ΔMSAVI2 + Dynamic World.",
+      "O'zbekiston yaylov va saksovulzorlarining dala chegaralari: NDVI < 0.05 (ochiq yer), 0.05–0.145 (o'rtacha degradatsiya), 0.145–0.246 (siyrak), > 0.246 (zich yarim cho'l qoplami). 11 hududli umumiy v3 modeli LORO-CV da ajratilgan kichik tarmoqlardan ustun bo'lib, sifat shlyuzi orqali avtomatik tanlanadi.",
     sharedMapNote:
       "Eslatma: 2025→2030 Xavf Atlasi va Joriy NDVI rejimlari bir xil interaktiv xarita va Sentinel-2 dvigatelidan foydalanadi.",
     allRegions: 'Barcha Hududlar',
@@ -1154,7 +1154,7 @@ export const translations = {
     chartTiersTitle: "Hududlar bo‘yicha 1 km Katak Darajalari (Past / O'rta / Oshgan / Yuqori)",
     methodologyBannerTitle: 'Metodologiya, Validatsiya va Cheklovlar',
     methodologyBannerBody:
-      "Yo'qotish = NDVI ≥ 0.20 pasayishi (qurg'oqchilik, yaylov, yong'in, ekin almashinuvi, kesish). Statik 1 km atlas kalibrlanmagan v1 reytingdan, jonli poligon tahlili esa izotonik kalibrlangan v2 5 yillik yo'qotish ehtimolidan (Brier 0.232 → 0.068) va p90 top-10% ranglashdan foydalanadi. baysun hududida tasdiqlangan (PR-AUC 0.451, ROC-AUC 0.882).",
+      "Statik 1 km atlas kalibrlanmagan v1 reytingdan, jonli poligon tahlili esa 11 hududli Phase 5 v3 modelidan (15 ta belgi: MSAVI2, Sentinel-1 SAR, ERA5 VPD, CHIRPS yog'in, OSM yo'llar va JRC suv; OOF Brier 0.323 → 0.120; LORO-CV ROC-AUC 0.739, PR-AUC 0.346) va p90 top-10% ranglashdan foydalanadi. baysun hududida tasdiqlangan (PR-AUC 0.451, ROC-AUC 0.882).",
     readFullGuide: "To'liq Qo'llanma",
     focusRegion: 'Hududga Yaqinlashish',
     clearRegionFilter: 'Barcha 6 Hudud',
@@ -1195,7 +1195,7 @@ export const translations = {
     protectedInsideLabel: 'WDPA muhofaza chegarasi ichida',
     protectedOutsideLabel: 'WDPA muhofaza chegarasidan tashqarida',
     nonProbabilityCaveat:
-      "Jonli v2 poligon tahlili izotonik kalibrlangan 5 yillik yo'qotish ehtimolini (Brier 0.232 → 0.068 LORO-CV) baholaydi; xarita bo'yoqlari esa poligon ichidagi nisbiy top-10% (p90) qismni ajratadi. Statik 1 km atlas kalibrlanmagan v1 reytingdir. Yo'qotish kesish, qurg'oqchilik, yaylov, yong'in yoki ekin almashinuvini o'z ichiga oladi.",
+      "Jonli v3 poligon tahlili kalibrlangan 5 yillik yo'qotish ehtimolini (OOF Brier 0.323 → 0.120, 11 hududli LORO-CV ROC-AUC 0.739, PR-AUC 0.346) baholaydi; xarita bo'yoqlari esa poligon ichidagi nisbiy top-10% (p90) qismni ajratadi. Statik 1 km atlas kalibrlanmagan v1 reytingdir.",
     hotspotDriverCol: 'Asosiy omil',
     causeProtectedCore: 'Muhofaza hududi ichida',
     causeSettlementEdge: 'Aholi punkti / yaylov va o‘tin bosimi',
@@ -1234,7 +1234,7 @@ export const translations = {
     ndviTrend5yrLabel: '5 yillik NDVI trendi',
     activeModelStatusTitle: 'Faol model vaznlari va kalibrlash holati',
     activeModelStatusBody:
-      "Brauzerda ma'lumot sizishisiz o'qitilgan Phase 4 modeli (phase4_2025_v2_leakfree) faol: Sentinel-2 NDVI 2025, NDMI 2025, 5 yillik NDVI trendi va 8 ta 30 m R2 qatlamlari izotonik kalibrlash bilan (Brier 0.232 → 0.068; 7 hudud bo'yicha LORO-CV: ROC-AUC 0.767, PR-AUC 0.285, Top-10% Lift 2.86×). Cheklovlar: 2025→2030 natijasi 2030 tasvirlarigacha tasdiqlanmaydi; arid rejimi (0.06 ≤ NDVI < 0.45) o'qitish chegarasidan (<0.45) tashqarida ekstrapolyatsiya qiladi; tugai_amudarya da aniqlik pastroq (AUC 0.668); statik qatlamlar chorva boqish, o'tin kovlash, tuproq yo'llar va yerosti suv pasayishini hisobga olmaydi.",
+      "Brauzerda ma'lumot sizishisiz o'qitilgan Phase 5 v3 modeli (phase5_2025_v3_biome_stratified) faol: Sentinel-2 NDVI, NDMI, MSAVI2, 5 yillik NDVI trendi va 13 ta 30 m R2 qatlamlari (relyef, WorldCover, Hansen, WDPA, aholi punkti/ekinzor/OSM yo'l/JRC suv masofalari, Sentinel-1 VH/VV, ERA5 bahorgi VPD, CHIRPS bahorgi yog'in) logit Platt kalibrlash bilan (Brier 0.323 → 0.120; 11 hudud LORO-CV: ROC-AUC 0.739, PR-AUC 0.346, Lift 2.62×; Qizilqum 0.886, Zomin 0.863, Orolqum 0.816). Cheklovlar: 2025→2030 natijasi 2030 tasvirlarigacha tasdiqlanmaydi; to'qaylarda (0.64–0.67) yerosti suv chuqurligi bo'lmasdan aniqlik cheklangan.",
     legendMeanRisk: "O'rtacha xavf",
     legendMedianRisk: 'Mediana xavf',
     legendIndicativeBaseline: 'Bazaviy fon',
