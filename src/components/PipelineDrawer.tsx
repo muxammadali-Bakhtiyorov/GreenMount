@@ -68,9 +68,6 @@ export const PipelineDrawer: React.FC<PipelineDrawerProps> = ({
             <div className="p-3 rounded bg-slate-50 border border-slate-200 font-mono text-[11px] space-y-1 text-slate-700">
               <div>{t.pipelineLossDef} {VALIDATION_METRICS.ndviDropThreshold.toFixed(2)}</div>
               <div>{t.pipelineCauses}</div>
-              <div>
-                {t.pipelineExcluded} {VALIDATION_METRICS.excludedRegion} {t.pipelineExcludedReason}
-              </div>
             </div>
           </section>
 
@@ -87,10 +84,7 @@ export const PipelineDrawer: React.FC<PipelineDrawerProps> = ({
             <p className="leading-relaxed text-slate-600 pt-1">{t.guideSec2Body2}</p>
             <div className="p-3 rounded bg-emerald-50 border border-emerald-200 font-mono text-[11px] space-y-1 text-emerald-950">
               <div>
-                {t.pipelineLiveSummary} ({VALIDATION_METRICS.phase4Regions} LORO-CV, n={VALIDATION_METRICS.phase4EvalRows.toLocaleString()}): ROC-AUC {VALIDATION_METRICS.phase4MacroRocAuc} · PR-AUC {VALIDATION_METRICS.phase4MacroPrAuc} · Top-10% Lift {VALIDATION_METRICS.phase4MacroTop10Lift}×
-              </div>
-              <div>
-                {t.pipelineCalibrationSummary}: Brier {VALIDATION_METRICS.phase4BrierUncalibrated} → {VALIDATION_METRICS.phase4BrierIsotonic}
+                {t.pipelineLiveSummary} ({VALIDATION_METRICS.liveRegions}, n={VALIDATION_METRICS.liveEvalRows.toLocaleString()}): ROC-AUC {VALIDATION_METRICS.liveMacroRocAuc} · PR-AUC {VALIDATION_METRICS.liveMacroPrAuc} · Top-10% Lift {VALIDATION_METRICS.liveMacroTop10Lift}× · Brier {VALIDATION_METRICS.liveBrier.toFixed(3)}
               </div>
               <div>
                 {t.pipelineAtlasSummary} ({getRegionLabel(VALIDATION_METRICS.heldOutRegion, lang)} {t.heldOutValidationTag}): PR-AUC {VALIDATION_METRICS.prAuc} /{' '}
@@ -105,14 +99,9 @@ export const PipelineDrawer: React.FC<PipelineDrawerProps> = ({
             <p className="leading-relaxed text-slate-600">{t.guideSec3Body}</p>
           </section>
 
-          <section className="space-y-2 pb-4 border-b border-slate-200">
+          <section className="space-y-2">
             <h3 className="text-sm font-bold text-slate-900">{t.guideSec4Title}</h3>
             <p className="leading-relaxed text-slate-600">{t.guideSec4Body}</p>
-          </section>
-
-          <section className="p-3 rounded bg-slate-50 border border-slate-200 space-y-1 text-slate-800">
-            <h3 className="text-xs font-bold text-slate-900">{t.activeModelStatusTitle}</h3>
-            <p className="leading-relaxed text-slate-700">{t.activeModelStatusBody}</p>
           </section>
         </div>
       </aside>

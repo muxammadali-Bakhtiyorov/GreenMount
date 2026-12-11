@@ -2,6 +2,7 @@ import modelParamsV2Json from '../data/model_params_2025_v2.json';
 import type { DrawnShape } from '../types/deforestation';
 import type { NdviAnalyzeResult } from '../types/ndvi';
 import type { RiskTier } from '../types/risk2030';
+import type { OptionalV3BandKey } from './cogConfig';
 import type { CogCovariateGrid } from './cogCovariates';
 
 export interface MlModelParams2030 {
@@ -42,6 +43,14 @@ export type BiomeModelKey = 'montane' | 'tugai' | 'arid';
 export const MIN_FOREST_PIXEL_NDVI = 0.45;
 export const MIN_ARID_PIXEL_NDVI = 0.06;
 
+export const OPTIONAL_V3_KEYS: readonly OptionalV3BandKey[] = [
+  'dist_water_m',
+  'dist_roads_m',
+  's1_vh_vv_db',
+  'spring_vpd_kpa',
+  'spring_precip_mm',
+];
+
 export function determineVegetationMode(
   meanNdvi: number,
   meanMsavi2?: number
@@ -55,10 +64,6 @@ export function determineVegetationMode(
 }
 
 export const P: MlModelParams2030 = modelParamsV2Json as MlModelParams2030;
-
-export async function loadOptionalV2ModelParams(): Promise<MlModelParams2030 | null> {
-  return P;
-}
 
 export interface PixelRowInput {
   ndvi?: number;
@@ -310,8 +315,8 @@ export function selectModelParamsForBiome(
 /**
  * Raw score cutoffs used strictly to derive the aggregate summary Overall Risk Level badge,
  * separate from within-polygon quantile pixel coloring.
- * - Calibrated v2 (isotonic 5-yr loss probability): <5% Low, 5-10% Medium, 10-15% Elevated, >=15% High.
- * - Uncalibrated v1 fallback: <0.15 Low, 0.15-0.30 Medium, 0.30-0.45 Elevated, >=0.45 High.
+ * - Calibrated (5-yr loss probability): <5% Low, 5-10% Medium, 10-15% Elevated, >=15% High.
+ * - Uncalibrated fallback: <0.15 Low, 0.15-0.30 Medium, 0.30-0.45 Elevated, >=0.45 High.
  */
 export function classifyRawOverallTier(score: number, isCalibrated = false): RiskTier {
   if (isCalibrated) {
@@ -331,6 +336,7 @@ export interface ClientScoredPixel {
   lat: number;
   ndvi2025: number;
   ndmi2025?: number;
+  msavi2?: number;
   risk_score: number;
   tier: RiskTier;
   elevation?: number;
@@ -341,6 +347,11 @@ export interface ClientScoredPixel {
   protected_flag?: number;
   dist_settlement_m?: number;
   dist_cropland_m?: number;
+  dist_water_m?: number;
+  dist_roads_m?: number;
+  s1_vh_vv_db?: number;
+  spring_vpd_kpa?: number;
+  spring_precip_mm?: number;
 }
 
 export interface ClientMlRiskResult {
@@ -348,7 +359,7 @@ export interface ClientMlRiskResult {
   width: number;
   height: number;
   bbox: [number, number, number, number];
-  /** Per-pixel isotonically calibrated 5-year v2 loss probability (or null when masked by boundary, clouds, Hansen prior loss, or biome NDVI floor) */
+  /** Per-pixel calibrated 5-year v3 loss probability (or null when masked by boundary, clouds, Hansen prior loss, or biome NDVI floor) */
   scores: (number | null)[];
   /** Per-pixel relative within-polygon RiskTier (p90=High Top 10%, p70-p90=Elevated, p40-p70=Medium, <p40=Low) for map visualization & hotspot triage */
   tiers: (RiskTier | null)[];
@@ -363,9 +374,12 @@ export interface ClientMlRiskResult {
   highElevPct: number;
   overallTier: RiskTier;
   samplePixels: ClientScoredPixel[];
-  /** True when only Sentinel-2 NDVI is available and 9 covariates are median-imputed */
+  /** True when only Sentinel-2 NDVI is available and R2 terrain/landcover covariates are median-imputed */
   isRelativeFallback: boolean;
   imputedCovariates: number;
+  v3LayersLoaded: number;
+  v3LayersTotal: number;
+  missingV3Layers: OptionalV3BandKey[];
   minForestNdvi: number;
   vegetationMode: VegetationMode;
   springEphemeralWarning?: boolean;
@@ -413,6 +427,11 @@ export function scoreNdviRasterClientSide(
         ? ndviResult.change.meanDiff / Math.max(1, currentYear - ndviResult.change.baselineYear)
         : 0;
 
+  const hasRealTrend = Boolean(
+    ndviResult.seasonalBaseline?.ndviTrendPerYear !== undefined || ndviResult.change
+  );
+  const ndviTrend5yrValue = hasRealTrend ? ndviTrend5yrApprox : Number.NaN;
+
   const total = width * height;
   const hasFullCovariates = Boolean(
     covariates && covariates.width === width && covariates.height === height
@@ -438,6 +457,16 @@ export function scoreNdviRasterClientSide(
   let sumRisk = 0;
   let minRisk = Infinity;
   let maxRisk = -Infinity;
+  let validNdmiSeen = false;
+  let validMsavi2Seen = false;
+  let pixelUsesSpectralFallback = false;
+  const v3FiniteSeen: Record<OptionalV3BandKey, boolean> = {
+    dist_water_m: false,
+    dist_roads_m: false,
+    s1_vh_vv_db: false,
+    spring_vpd_kpa: false,
+    spring_precip_mm: false,
+  };
 
   const scoreMemo = new Map<number, number>();
   const forestEntries: Array<{ idx: number; ndvi: number; score: number; calibrated: boolean }> = [];
@@ -458,7 +487,7 @@ export function scoreNdviRasterClientSide(
 
     if (hasHansenLoss && covariates?.hansen_lossyear) {
       const lossYear = covariates.hansen_lossyear[i];
-      if (Number.isFinite(lossYear) && lossYear >= 1 && lossYear <= 25) {
+      if (Number.isFinite(lossYear) && lossYear >= 1 && lossYear <= 24) {
         // Exempt pre-2021 events if live 2025 canopy has actively recovered (NDVI >= 0.45)
         if (lossYear <= 20 && val >= MIN_FOREST_PIXEL_NDVI) {
           recoveredLossPixels++;
@@ -472,14 +501,24 @@ export function scoreNdviRasterClientSide(
     const ndmiVal = ndmi && i < ndmi.length ? ndmi[i] : null;
     const validNdmi =
       ndmiVal !== null && ndmiVal !== undefined && Number.isFinite(ndmiVal) ? ndmiVal : NaN;
+    if (Number.isFinite(validNdmi)) validNdmiSeen = true;
     const msvVal = msavi2 && i < msavi2.length ? msavi2[i] : null;
     const validMsavi2 =
       msvVal !== null && msvVal !== undefined && Number.isFinite(msvVal) ? msvVal : NaN;
+    if (Number.isFinite(validMsavi2)) validMsavi2Seen = true;
 
     const elevVal = hasFullCovariates && covariates ? covariates.elevation[i] : undefined;
     const lcVal = hasFullCovariates && covariates ? covariates.landcover[i] : undefined;
     const distWaterVal =
       hasFullCovariates && covariates?.dist_water_m ? covariates.dist_water_m[i] : undefined;
+    if (hasFullCovariates && covariates) {
+      for (const k of OPTIONAL_V3_KEYS) {
+        const arr = covariates[k];
+        if (arr && i < arr.length && Number.isFinite(arr[i])) {
+          v3FiniteSeen[k] = true;
+        }
+      }
+    }
 
     const pixelBiome = classifyPixelBiome({
       vegetationMode,
@@ -493,6 +532,7 @@ export function scoreNdviRasterClientSide(
       pixelParams.calibration?.preferred && pixelParams.calibration.preferred !== 'none'
     );
     const pixelUsesSpectral = pixelParams.num.includes('ndmi2025');
+    if (pixelUsesSpectral) pixelUsesSpectralFallback = true;
     const isV3NativelyAridTrained = Boolean(
       activeParams.version?.includes('v3') && activeParams.num.includes('msavi2025')
     );
@@ -516,7 +556,7 @@ export function scoreNdviRasterClientSide(
           ndvi: val,
           ndmi2025: validNdmi,
           msavi2025: validMsavi2,
-          ndvi_trend_5yr: ndviTrend5yrApprox,
+          ndvi_trend_5yr: ndviTrend5yrValue,
           elevation: covariates.elevation[i],
           aspect: covariates.aspect[i],
           dist_settlement_m: covariates.dist_settlement_m[i],
@@ -539,7 +579,7 @@ export function scoreNdviRasterClientSide(
           ndvi: val,
           ndmi2025: validNdmi,
           msavi2025: validMsavi2,
-          ndvi_trend_5yr: ndviTrend5yrApprox,
+          ndvi_trend_5yr: ndviTrend5yrValue,
         })
       );
     } else {
@@ -688,6 +728,10 @@ export function scoreNdviRasterClientSide(
     if (rawNdmi !== null && rawNdmi !== undefined && Number.isFinite(rawNdmi)) {
       px.ndmi2025 = Number(rawNdmi.toFixed(4));
     }
+    const rawMsavi2 = msavi2 && entry.idx < msavi2.length ? msavi2[entry.idx] : null;
+    if (rawMsavi2 !== null && rawMsavi2 !== undefined && Number.isFinite(rawMsavi2)) {
+      px.msavi2 = Number(rawMsavi2.toFixed(4));
+    }
     if (hasFullCovariates && covariates) {
       const i = entry.idx;
       if (Number.isFinite(covariates.elevation[i])) px.elevation = Math.round(covariates.elevation[i]);
@@ -700,6 +744,21 @@ export function scoreNdviRasterClientSide(
       if (Number.isFinite(covariates.protected_flag[i])) px.protected_flag = Math.round(covariates.protected_flag[i]);
       if (Number.isFinite(covariates.dist_settlement_m[i])) px.dist_settlement_m = Math.round(covariates.dist_settlement_m[i]);
       if (Number.isFinite(covariates.dist_cropland_m[i])) px.dist_cropland_m = Math.round(covariates.dist_cropland_m[i]);
+      if (covariates.dist_water_m && Number.isFinite(covariates.dist_water_m[i])) {
+        px.dist_water_m = Math.round(covariates.dist_water_m[i]);
+      }
+      if (covariates.dist_roads_m && Number.isFinite(covariates.dist_roads_m[i])) {
+        px.dist_roads_m = Math.round(covariates.dist_roads_m[i]);
+      }
+      if (covariates.s1_vh_vv_db && Number.isFinite(covariates.s1_vh_vv_db[i])) {
+        px.s1_vh_vv_db = Number(covariates.s1_vh_vv_db[i].toFixed(2));
+      }
+      if (covariates.spring_vpd_kpa && Number.isFinite(covariates.spring_vpd_kpa[i])) {
+        px.spring_vpd_kpa = Number(covariates.spring_vpd_kpa[i].toFixed(2));
+      }
+      if (covariates.spring_precip_mm && Number.isFinite(covariates.spring_precip_mm[i])) {
+        px.spring_precip_mm = Math.round(covariates.spring_precip_mm[i]);
+      }
     }
     target.push(px);
   };
@@ -736,7 +795,7 @@ export function scoreNdviRasterClientSide(
   const highSharePct = (tierCounts.High / scoredPixels) * 100;
   const highElevPct = ((tierCounts.High + tierCounts.Elevated) / scoredPixels) * 100;
 
-  // Overall Risk Level badge reflects calibrated v2 5-year loss probabilities (NOT the forced p90 top-10% map coloring)
+  // Overall Risk Level badge reflects calibrated 5-year loss probabilities (NOT the forced p90 top-10% map coloring)
   const rawHighSharePct = (rawHighCount / scoredPixels) * 100;
   const rawHighElevPct = ((rawHighCount + rawElevCount) / scoredPixels) * 100;
   const rawMedPlusPct = ((rawHighCount + rawElevCount + rawMedCount) / scoredPixels) * 100;
@@ -761,6 +820,36 @@ export function scoreNdviRasterClientSide(
     }
   }
 
+  const missingV3Layers: OptionalV3BandKey[] = OPTIONAL_V3_KEYS.filter(
+    (k) => !(hasFullCovariates && covariates?.[k] && v3FiniteSeen[k])
+  );
+  const v3LoadedTotal = OPTIONAL_V3_KEYS.length;
+  const v3LayersLoaded = v3LoadedTotal - missingV3Layers.length;
+
+  const featureAvailable: Record<string, boolean> = {
+    ndvi2020: true,
+    ndvi2025: true,
+    ndmi2025: Boolean(ndmi && ndmi.length === total && validNdmiSeen),
+    msavi2025: Boolean(msavi2 && msavi2.length === total && validMsavi2Seen),
+    ndvi_trend_5yr:
+      hasRealTrend && (hasFullCovariates || (pixelUsesSpectralFallback && validNdmiSeen)),
+    elevation: hasFullCovariates,
+    aspect_sin: hasFullCovariates,
+    aspect_cos: hasFullCovariates,
+    dist_settlement_m: hasFullCovariates,
+    dist_cropland_m: hasFullCovariates,
+    treecover2000: hasFullCovariates,
+    dist_water_m: !missingV3Layers.includes('dist_water_m'),
+    dist_roads_m: !missingV3Layers.includes('dist_roads_m'),
+    s1_vh_vv_db: !missingV3Layers.includes('s1_vh_vv_db'),
+    spring_vpd_kpa: !missingV3Layers.includes('spring_vpd_kpa'),
+    spring_precip_mm: !missingV3Layers.includes('spring_precip_mm'),
+  };
+  const imputedCovariates = activeParams.num.reduce(
+    (acc, k) => acc + (featureAvailable[k] ? 0 : 1),
+    0
+  );
+
   return {
     shapeId: shape.id,
     width,
@@ -780,13 +869,14 @@ export function scoreNdviRasterClientSide(
     overallTier,
     samplePixels,
     isRelativeFallback: !hasFullCovariates,
-    imputedCovariates: hasFullCovariates
-      ? 0
-      : Math.max(0, activeParams.num.length - (ndmi ? 2 : 1)),
+    imputedCovariates,
+    v3LayersLoaded,
+    v3LayersTotal: v3LoadedTotal,
+    missingV3Layers,
     minForestNdvi: minPixelNdvi,
     vegetationMode,
     springEphemeralWarning,
     consecutiveDeficitYears,
-    modelVersion: activeParams.version ?? 'v1_logit_spline_2020_baseline',
+    modelVersion: activeParams.version ?? 'greenmount_30m_2025',
   };
 }

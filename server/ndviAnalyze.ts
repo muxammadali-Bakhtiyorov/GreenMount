@@ -760,10 +760,9 @@ async function readSceneNdvi(
       const rRef = Math.max(0, Math.min(1.5, red / scale));
       const nRef = Math.max(0, Math.min(1.5, nir / scale));
       const term = (2 * nRef + 1) ** 2 - 8 * (nRef - rRef);
-      if (term >= 0) {
-        const msaviVal = (2 * nRef + 1 - Math.sqrt(term)) / 2;
-        outMsavi2[i] = Math.max(-1, Math.min(1, msaviVal));
-      }
+      const safeRadicand = Math.max(0, term);
+      const msaviVal = (2 * nRef + 1 - Math.sqrt(safeRadicand)) / 2;
+      outMsavi2[i] = Math.max(-1, Math.min(1, msaviVal));
     }
     if (swirArr) {
       const swir = Number(swirArr[i]);

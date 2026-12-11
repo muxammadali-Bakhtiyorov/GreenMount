@@ -19,6 +19,7 @@ import {
   ShieldAlert,
   X,
 } from 'lucide-react';
+import type { OptionalV3BandKey } from '../lib/cogConfig';
 import type { CogFallbackReason } from '../lib/cogCovariates';
 import {
   buildFieldBriefMarkdown,
@@ -64,6 +65,9 @@ export interface UnifiedRiskSummary {
   consecutiveDeficitYears?: number;
   springEphemeralWarning?: boolean;
   modelVersion?: string;
+  v3LayersLoaded?: number;
+  v3LayersTotal?: number;
+  missingV3Layers?: OptionalV3BandKey[];
 }
 
 interface UnifiedAnalysisPanelProps {
@@ -830,18 +834,27 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                     </div>
                   )}
 
-                  {riskSummary.source === 'client-ml' && !riskSummary.isRelativeFallback && (
-                    <div
-                      role="note"
-                      className="p-2.5 rounded bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-950 flex items-start gap-2 leading-relaxed"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0 mt-0.5" />
-                      <div className="space-y-0.5">
-                        <div className="font-semibold">{t.clientMlFullNoteTitle}</div>
-                        <p className="text-emerald-900/90">{t.clientMlFullNoteBody}</p>
+                  {riskSummary.source === 'client-ml' &&
+                    !riskSummary.isRelativeFallback &&
+                    (riskSummary.missingV3Layers?.length ?? 0) > 0 && (
+                      <div
+                        role="note"
+                        className="p-2.5 rounded bg-amber-50/90 border border-amber-200 text-[11px] text-amber-950 flex items-start gap-2 leading-relaxed"
+                      >
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                        <div className="space-y-0.5">
+                          <div className="font-semibold">
+                            {t.v3PartialNoticeTitle}
+                            {riskSummary.v3LayersLoaded !== undefined && riskSummary.v3LayersTotal !== undefined
+                              ? ` (${riskSummary.v3LayersLoaded}/${riskSummary.v3LayersTotal} ${t.v3ActiveLayersShort})`
+                              : ''}
+                          </div>
+                          <p className="text-amber-900/90 font-mono text-[10px]">
+                            {t.v3PartialNoticeBodyPrefix} {riskSummary.missingV3Layers!.join(', ')}
+                          </p>
+                        </div>
                       </div>
-                    </div>
-                  )}
+                    )}
 
                   {riskSummary.vegetationMode === 'arid_saxaul' && (
                     <div
@@ -901,16 +914,9 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                     </div>
                   )}
 
-                  {((riskSummary.priorLossPixels ?? 0) > 0 || riskSummary.modelVersion) && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500 font-mono tabular-nums px-0.5">
-                      {(riskSummary.priorLossPixels ?? 0) > 0 && (
-                        <span>
-                          {t.priorLossMaskedLabel}: {riskSummary.priorLossPixels?.toLocaleString()} {t.pxUnit}
-                        </span>
-                      )}
-                      {riskSummary.modelVersion && (
-                        <span className="text-slate-400">{riskSummary.modelVersion}</span>
-                      )}
+                  {(riskSummary.priorLossPixels ?? 0) > 0 && (
+                    <div className="text-[10px] text-slate-500 font-mono tabular-nums px-0.5">
+                      {t.priorLossMaskedLabel}: {riskSummary.priorLossPixels?.toLocaleString()} {t.pxUnit}
                     </div>
                   )}
 
@@ -945,6 +951,9 @@ export const UnifiedAnalysisPanel: React.FC<UnifiedAnalysisPanelProps> = ({
                         springEphemeralWarning: riskSummary.springEphemeralWarning,
                         modelVersion: riskSummary.modelVersion,
                         hasFullCovariates: !riskSummary.isRelativeFallback,
+                        v3LayersLoaded: riskSummary.v3LayersLoaded,
+                        v3LayersTotal: riskSummary.v3LayersTotal,
+                        missingV3Layers: riskSummary.missingV3Layers,
                       },
                       hotspots,
                     });

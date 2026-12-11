@@ -8,6 +8,10 @@ export type HotspotCauseHint =
   | 'settlement_edge'
   | 'cropland_pressure'
   | 'riparian_encroachment'
+  | 'hydrological_drying'
+  | 'road_proximity'
+  | 'vpd_drought_lag'
+  | 'sar_structural_drop'
   | 'moisture_stress'
   | 'steep_slope_radiation'
   | 'arid_degradation'
@@ -29,6 +33,11 @@ export interface LocalizedHotspot {
   slopeDeg?: number;
   distSettlementM?: number;
   distCroplandM?: number;
+  distWaterM?: number;
+  distRoadsM?: number;
+  s1VhVvDb?: number;
+  springVpdKpa?: number;
+  springPrecipMm?: number;
   protectedFlag?: number;
   causeHint: HotspotCauseHint;
 }
@@ -60,6 +69,11 @@ function inferCauseHint(params: {
   protectedFlag?: number;
   distSettlementM?: number;
   distCroplandM?: number;
+  distWaterM?: number;
+  distRoadsM?: number;
+  s1VhVvDb?: number;
+  springVpdKpa?: number;
+  springPrecipMm?: number;
   meanNdmi?: number;
   meanNdvi?: number;
   elevationM?: number;
@@ -69,6 +83,11 @@ function inferCauseHint(params: {
     protectedFlag,
     distSettlementM,
     distCroplandM,
+    distWaterM,
+    distRoadsM,
+    s1VhVvDb,
+    springVpdKpa,
+    springPrecipMm,
     meanNdmi,
     meanNdvi,
     elevationM,
@@ -76,11 +95,18 @@ function inferCauseHint(params: {
   } = params;
 
   const isLowlandFloodplain =
-    elevationM !== undefined && elevationM < 450 && (meanNdvi ?? 0) >= 0.25;
+    elevationM !== undefined && elevationM < 520 && (meanNdvi ?? 0) >= 0.25;
   const isMontane = elevationM !== undefined && elevationM >= 900;
   const isAridSparse = (meanNdvi ?? 1) < 0.35 && !isMontane;
 
   if (isLowlandFloodplain) {
+    if (
+      distWaterM !== undefined &&
+      distWaterM > 1500 &&
+      (meanNdmi === undefined || meanNdmi < 0.02)
+    ) {
+      return 'hydrological_drying';
+    }
     if (
       distCroplandM !== undefined &&
       distCroplandM <= 1000 &&
@@ -88,11 +114,17 @@ function inferCauseHint(params: {
     ) {
       return 'riparian_encroachment';
     }
+    if (distRoadsM !== undefined && distRoadsM <= 450) {
+      return 'road_proximity';
+    }
     if (distSettlementM !== undefined && distSettlementM <= 1000) {
       return 'settlement_edge';
     }
     if (meanNdmi !== undefined && meanNdmi < -0.02) {
       return 'moisture_stress';
+    }
+    if (s1VhVvDb !== undefined && s1VhVvDb <= -9.5) {
+      return 'sar_structural_drop';
     }
     if (distCroplandM !== undefined && distCroplandM <= 1500) {
       return 'riparian_encroachment';
@@ -105,11 +137,24 @@ function inferCauseHint(params: {
     ) {
       return 'settlement_edge';
     }
+    if (distRoadsM !== undefined && distRoadsM <= 500) {
+      return 'road_proximity';
+    }
     if (distCroplandM !== undefined && distCroplandM <= 700) {
       return 'cropland_pressure';
     }
+    if (
+      springVpdKpa !== undefined &&
+      springVpdKpa >= 0.85 &&
+      (springPrecipMm === undefined || springPrecipMm <= 120)
+    ) {
+      return 'vpd_drought_lag';
+    }
     if (meanNdmi !== undefined && meanNdmi < -0.03) {
       return 'moisture_stress';
+    }
+    if (s1VhVvDb !== undefined && s1VhVvDb <= -9.0) {
+      return 'sar_structural_drop';
     }
     if (slopeDeg !== undefined && slopeDeg >= 15) {
       return 'steep_slope_radiation';
@@ -121,6 +166,18 @@ function inferCauseHint(params: {
       (distCroplandM === undefined || distSettlementM <= distCroplandM)
     ) {
       return 'settlement_edge';
+    }
+    if (distRoadsM !== undefined && distRoadsM <= 800) {
+      return 'road_proximity';
+    }
+    if (s1VhVvDb !== undefined && s1VhVvDb <= -10.5) {
+      return 'sar_structural_drop';
+    }
+    if (
+      (springVpdKpa !== undefined && springVpdKpa >= 0.9) ||
+      (springPrecipMm !== undefined && springPrecipMm <= 65)
+    ) {
+      return 'vpd_drought_lag';
     }
     if (distCroplandM !== undefined && distCroplandM <= 700) {
       return 'cropland_pressure';
@@ -138,11 +195,23 @@ function inferCauseHint(params: {
   ) {
     return 'settlement_edge';
   }
+  if (distRoadsM !== undefined && distRoadsM <= 500) {
+    return 'road_proximity';
+  }
   if (distCroplandM !== undefined && distCroplandM <= 700) {
     return 'cropland_pressure';
   }
+  if (
+    (springVpdKpa !== undefined && springVpdKpa >= 0.9) ||
+    (springPrecipMm !== undefined && springPrecipMm <= 70)
+  ) {
+    return 'vpd_drought_lag';
+  }
   if (meanNdmi !== undefined && meanNdmi < -0.03) {
     return 'moisture_stress';
+  }
+  if (s1VhVvDb !== undefined && s1VhVvDb <= -9.5) {
+    return 'sar_structural_drop';
   }
   if (slopeDeg !== undefined && slopeDeg >= 15) {
     return 'steep_slope_radiation';
@@ -217,6 +286,16 @@ export function extractHotspotsFromClientMl(
       let cntDs = 0;
       let sumDc = 0;
       let cntDc = 0;
+      let sumDw = 0;
+      let cntDw = 0;
+      let sumDr = 0;
+      let cntDr = 0;
+      let sumS1 = 0;
+      let cntS1 = 0;
+      let sumVpd = 0;
+      let cntVpd = 0;
+      let sumPrecip = 0;
+      let cntPrecip = 0;
       let protMax = 0;
       let hasProt = false;
 
@@ -267,6 +346,31 @@ export function extractHotspotsFromClientMl(
             sumDc += dcV;
             cntDc++;
           }
+          const dwV = covariates.dist_water_m?.[idx];
+          if (dwV !== undefined && Number.isFinite(dwV)) {
+            sumDw += dwV;
+            cntDw++;
+          }
+          const drV = covariates.dist_roads_m?.[idx];
+          if (drV !== undefined && Number.isFinite(drV)) {
+            sumDr += drV;
+            cntDr++;
+          }
+          const s1V = covariates.s1_vh_vv_db?.[idx];
+          if (s1V !== undefined && Number.isFinite(s1V)) {
+            sumS1 += s1V;
+            cntS1++;
+          }
+          const vpdV = covariates.spring_vpd_kpa?.[idx];
+          if (vpdV !== undefined && Number.isFinite(vpdV)) {
+            sumVpd += vpdV;
+            cntVpd++;
+          }
+          const prV = covariates.spring_precip_mm?.[idx];
+          if (prV !== undefined && Number.isFinite(prV)) {
+            sumPrecip += prV;
+            cntPrecip++;
+          }
           const pV = covariates.protected_flag[idx];
           if (Number.isFinite(pV)) {
             hasProt = true;
@@ -290,6 +394,26 @@ export function extractHotspotsFromClientMl(
             if (sp.dist_cropland_m !== undefined) {
               sumDc += sp.dist_cropland_m;
               cntDc++;
+            }
+            if (sp.dist_water_m !== undefined) {
+              sumDw += sp.dist_water_m;
+              cntDw++;
+            }
+            if (sp.dist_roads_m !== undefined) {
+              sumDr += sp.dist_roads_m;
+              cntDr++;
+            }
+            if (sp.s1_vh_vv_db !== undefined) {
+              sumS1 += sp.s1_vh_vv_db;
+              cntS1++;
+            }
+            if (sp.spring_vpd_kpa !== undefined) {
+              sumVpd += sp.spring_vpd_kpa;
+              cntVpd++;
+            }
+            if (sp.spring_precip_mm !== undefined) {
+              sumPrecip += sp.spring_precip_mm;
+              cntPrecip++;
             }
             if (sp.protected_flag !== undefined) {
               hasProt = true;
@@ -317,6 +441,11 @@ export function extractHotspotsFromClientMl(
       const slopeDeg = cntSlope > 0 ? Math.round(sumSlope / cntSlope) : undefined;
       const distSettlementM = cntDs > 0 ? Math.round(sumDs / cntDs) : undefined;
       const distCroplandM = cntDc > 0 ? Math.round(sumDc / cntDc) : undefined;
+      const distWaterM = cntDw > 0 ? Math.round(sumDw / cntDw) : undefined;
+      const distRoadsM = cntDr > 0 ? Math.round(sumDr / cntDr) : undefined;
+      const s1VhVvDb = cntS1 > 0 ? Number((sumS1 / cntS1).toFixed(2)) : undefined;
+      const springVpdKpa = cntVpd > 0 ? Number((sumVpd / cntVpd).toFixed(2)) : undefined;
+      const springPrecipMm = cntPrecip > 0 ? Math.round(sumPrecip / cntPrecip) : undefined;
       const protectedFlag = hasProt ? protMax : undefined;
 
       clusters.push({
@@ -335,11 +464,21 @@ export function extractHotspotsFromClientMl(
         ...(slopeDeg !== undefined ? { slopeDeg } : {}),
         ...(distSettlementM !== undefined ? { distSettlementM } : {}),
         ...(distCroplandM !== undefined ? { distCroplandM } : {}),
+        ...(distWaterM !== undefined ? { distWaterM } : {}),
+        ...(distRoadsM !== undefined ? { distRoadsM } : {}),
+        ...(s1VhVvDb !== undefined ? { s1VhVvDb } : {}),
+        ...(springVpdKpa !== undefined ? { springVpdKpa } : {}),
+        ...(springPrecipMm !== undefined ? { springPrecipMm } : {}),
         ...(protectedFlag !== undefined ? { protectedFlag } : {}),
         causeHint: inferCauseHint({
           protectedFlag,
           distSettlementM,
           distCroplandM,
+          distWaterM,
+          distRoadsM,
+          s1VhVvDb,
+          springVpdKpa,
+          springPrecipMm,
           meanNdmi,
           meanNdvi: clusterMeanNdvi,
           elevationM,
@@ -360,6 +499,16 @@ export function extractHotspotsFromClientMl(
     dsWeight: number;
     dcSum: number;
     dcWeight: number;
+    dwSum: number;
+    dwWeight: number;
+    drSum: number;
+    drWeight: number;
+    s1Sum: number;
+    s1Weight: number;
+    vpdSum: number;
+    vpdWeight: number;
+    precipSum: number;
+    precipWeight: number;
     ndviSum: number;
     ndviWeight: number;
     ndmiSum: number;
@@ -387,6 +536,16 @@ export function extractHotspotsFromClientMl(
         dsWeight: c.distSettlementM !== undefined ? w : 0,
         dcSum: c.distCroplandM !== undefined ? c.distCroplandM * w : 0,
         dcWeight: c.distCroplandM !== undefined ? w : 0,
+        dwSum: c.distWaterM !== undefined ? c.distWaterM * w : 0,
+        dwWeight: c.distWaterM !== undefined ? w : 0,
+        drSum: c.distRoadsM !== undefined ? c.distRoadsM * w : 0,
+        drWeight: c.distRoadsM !== undefined ? w : 0,
+        s1Sum: c.s1VhVvDb !== undefined ? c.s1VhVvDb * w : 0,
+        s1Weight: c.s1VhVvDb !== undefined ? w : 0,
+        vpdSum: c.springVpdKpa !== undefined ? c.springVpdKpa * w : 0,
+        vpdWeight: c.springVpdKpa !== undefined ? w : 0,
+        precipSum: c.springPrecipMm !== undefined ? c.springPrecipMm * w : 0,
+        precipWeight: c.springPrecipMm !== undefined ? w : 0,
         ndviSum: c.meanNdvi * w,
         ndviWeight: w,
         ndmiSum: c.meanNdmi !== undefined ? c.meanNdmi * w : 0,
@@ -444,6 +603,46 @@ export function extractHotspotsFromClientMl(
         existing.distCroplandM = Math.round(match.dcSum / match.dcWeight);
       }
 
+      if (c.distWaterM !== undefined) {
+        match.dwSum += c.distWaterM * wNew;
+        match.dwWeight += wNew;
+      }
+      if (match.dwWeight > 0) {
+        existing.distWaterM = Math.round(match.dwSum / match.dwWeight);
+      }
+
+      if (c.distRoadsM !== undefined) {
+        match.drSum += c.distRoadsM * wNew;
+        match.drWeight += wNew;
+      }
+      if (match.drWeight > 0) {
+        existing.distRoadsM = Math.round(match.drSum / match.drWeight);
+      }
+
+      if (c.s1VhVvDb !== undefined) {
+        match.s1Sum += c.s1VhVvDb * wNew;
+        match.s1Weight += wNew;
+      }
+      if (match.s1Weight > 0) {
+        existing.s1VhVvDb = Number((match.s1Sum / match.s1Weight).toFixed(2));
+      }
+
+      if (c.springVpdKpa !== undefined) {
+        match.vpdSum += c.springVpdKpa * wNew;
+        match.vpdWeight += wNew;
+      }
+      if (match.vpdWeight > 0) {
+        existing.springVpdKpa = Number((match.vpdSum / match.vpdWeight).toFixed(2));
+      }
+
+      if (c.springPrecipMm !== undefined) {
+        match.precipSum += c.springPrecipMm * wNew;
+        match.precipWeight += wNew;
+      }
+      if (match.precipWeight > 0) {
+        existing.springPrecipMm = Math.round(match.precipSum / match.precipWeight);
+      }
+
       match.ndviSum += c.meanNdvi * wNew;
       match.ndviWeight += wNew;
       existing.meanNdvi = Number((match.ndviSum / match.ndviWeight).toFixed(3));
@@ -464,6 +663,11 @@ export function extractHotspotsFromClientMl(
         protectedFlag: existing.protectedFlag,
         distSettlementM: existing.distSettlementM,
         distCroplandM: existing.distCroplandM,
+        distWaterM: existing.distWaterM,
+        distRoadsM: existing.distRoadsM,
+        s1VhVvDb: existing.s1VhVvDb,
+        springVpdKpa: existing.springVpdKpa,
+        springPrecipMm: existing.springPrecipMm,
         meanNdmi: existing.meanNdmi,
         meanNdvi: existing.meanNdvi,
         elevationM: existing.elevationM,
@@ -630,6 +834,11 @@ function formatHotspotDescription(h: LocalizedHotspot): string {
   if (h.slopeDeg !== undefined) parts.push(`Slope: ${h.slopeDeg} deg`);
   if (h.distSettlementM !== undefined) parts.push(`Settlement dist: ${h.distSettlementM} m`);
   if (h.distCroplandM !== undefined) parts.push(`Cropland dist: ${h.distCroplandM} m`);
+  if (h.distWaterM !== undefined) parts.push(`Water dist: ${h.distWaterM} m`);
+  if (h.distRoadsM !== undefined) parts.push(`Road/Track dist: ${h.distRoadsM} m`);
+  if (h.s1VhVvDb !== undefined) parts.push(`S1 VH-VV: ${h.s1VhVvDb.toFixed(2)} dB`);
+  if (h.springVpdKpa !== undefined) parts.push(`Spring VPD: ${h.springVpdKpa.toFixed(2)} kPa`);
+  if (h.springPrecipMm !== undefined) parts.push(`Spring Precip: ${h.springPrecipMm} mm`);
   if (h.protectedFlag === 1) parts.push('Inside Protected Area (WDPA)');
   return parts.join(' | ');
 }
@@ -735,6 +944,11 @@ export function serializeFieldRouteToGeoJson(route: FieldRouteResult, areaName: 
       slope_deg: h.slopeDeg ?? null,
       dist_settlement_m: h.distSettlementM ?? null,
       dist_cropland_m: h.distCroplandM ?? null,
+      dist_water_m: h.distWaterM ?? null,
+      dist_roads_m: h.distRoadsM ?? null,
+      s1_vh_vv_db: h.s1VhVvDb ?? null,
+      spring_vpd_kpa: h.springVpdKpa ?? null,
+      spring_precip_mm: h.springPrecipMm ?? null,
       protected_flag: h.protectedFlag ?? null,
       cause_hint: h.causeHint,
     },

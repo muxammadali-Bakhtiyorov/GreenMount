@@ -31,6 +31,9 @@ export interface FieldBriefParams {
     springEphemeralWarning?: boolean;
     modelVersion?: string;
     hasFullCovariates?: boolean;
+    v3LayersLoaded?: number;
+    v3LayersTotal?: number;
+    missingV3Layers?: string[];
   } | null;
   hotspots: LocalizedHotspot[];
 }
@@ -69,6 +72,7 @@ const LABELS: Record<
     recoveredLoss: string;
     featuresMode: string;
     fullFeatures: string;
+    partialFeaturesPrefix: string;
     ndviOnlyFeatures: string;
     hotspotsHeading: string;
     noHotspots: string;
@@ -100,22 +104,23 @@ const LABELS: Record<
       'Spring ephemeral warning (Mar–May): desert grass flush inflates NDVI above summer baseline; verify summer imagery for woody saxaul.',
     aridHealthHeading: 'Semi-Arid / Saxaul Health Classes (Uzbekistan Calibrated)',
     diagnosis: 'SWIR Moisture Diagnosis',
-    riskHeading: '2. 2025–2030 Loss Risk Assessment (v2 Calibrated)',
-    overallTier: 'Overall Risk Level (Calibrated v2 Score)',
-    meanScore: 'Mean 5-yr Loss Probability (v2)',
+    riskHeading: '2. 2025–2030 Loss Risk Assessment',
+    overallTier: 'Overall Risk Level',
+    meanScore: 'Mean 5-yr Loss Probability',
     maxScore: 'Max Score',
     top10Share: 'Top-10% Priority Share (p90)',
     highElevShare: 'High + Elevated Share',
     priorMasked: 'Masked Hansen 2001–2024 Prior Loss Pixels',
     recoveredLoss: 'Regenerated Pre-2021 Hansen Pixels Exempted (NDVI >= 0.45)',
     featuresMode: 'Covariate Pipeline',
-    fullFeatures: 'Full 10-Feature Model (Sentinel-2 + 30 m R2 Terrain/Cover COGs)',
-    ndviOnlyFeatures: 'NDVI-Only Fallback (9 covariates filled with training medians)',
+    fullFeatures: 'Full 15-Feature Spatial Model (Sentinel-2 + 13 Nationwide 30 m Layers)',
+    partialFeaturesPrefix: 'Partial spatial coverage (median fallback for missing optional layers):',
+    ndviOnlyFeatures: 'NDVI-Only Fallback (spatial covariates filled with training medians)',
     hotspotsHeading: '3. Priority Field Inspection Hotspots',
     noHotspots: 'No concentrated High or Elevated hotspot clusters detected.',
-    caveatHeading: 'Methodology & Interpretation Caveat',
+    caveatHeading: 'Methodology & Field Caveats',
     caveatBody:
-      'Live polygon scoring (v2) outputs isotonically calibrated 5-year vegetation loss probability (Brier 0.232 -> 0.068 on LORO-CV), while map pixel coloring & hotspot clusters highlight the relative top 10% (p90) inside this polygon. Static 1 km atlas scores use uncalibrated v1 within-region ranks. Static layers do not observe livestock grazing, fuelwood harvesting, unpaved tracks, or groundwater drop. NDVI/NDMI loss covers clearing, drought, grazing, fire, or crop change; 2025–2030 scores are unverified until 2030 imagery exists.',
+      'Per FAO FRA 2025 / UNECE, Uzbekistan holds 38,942 km² (8.8%) of forest land (mostly low-canopy saxaul, arid ridges, and net-expanding plantings) vs. ~140 kha (0.31%) in Hansen >30% tree cover. Live polygon scoring estimates calibrated 5-year loss probability (11-region CV ROC-AUC 0.739, Brier 0.120) and highlights the relative top-10% (p90) inside the polygon. Caveat: OSM unpaved road/track mapping is incomplete in deep Kyzylkum & Ustyurt (no mapped track != zero access); livestock grazing, uprooting, and groundwater drop are unobserved; 2025–2030 outcomes remain unverified until 2030 imagery exists.',
     columns: ['#', 'Lat, Lon', 'Area (ha)', 'Peak Score', 'Elev / Slope', 'Sett / Crop Dist', 'Primary Driver'],
   },
   ru: {
@@ -141,22 +146,23 @@ const LABELS: Record<
       'Предупреждение о весенних эфемерах (март–май): травы временно завышают NDVI над летним уровнем; проверяйте летние снимки для оценки саксаула.',
     aridHealthHeading: 'Состояние полупустынных / саксауловых пастбищ (Узбекистан)',
     diagnosis: 'Диагностика влаги SWIR',
-    riskHeading: '2. Оценка риска потери покрова 2025–2030 (модель v2)',
-    overallTier: 'Общий уровень риска (калиброванный скор v2)',
-    meanScore: 'Средняя 5-лет. вероятность потери (v2)',
+    riskHeading: '2. Оценка риска потери покрова (2025–2030)',
+    overallTier: 'Общий уровень риска',
+    meanScore: 'Средняя 5-лет. вероятность потери',
     maxScore: 'Макс. оценка',
     top10Share: 'Доля топ-10% очагов (p90)',
     highElevShare: 'Доля Высокого + Повышенного риска',
     priorMasked: 'Исключено пикселей прошлых потерь Hansen (2001–2024)',
     recoveredLoss: 'Регенерировавших пикселей до 2021 г. возвращено (NDVI >= 0.45)',
     featuresMode: 'Конвейер признаков',
-    fullFeatures: 'Полная 10-признаковая модель (Sentinel-2 + 30 м слои R2)',
-    ndviOnlyFeatures: 'Резервный режим только по NDVI (9 признаков по медиане)',
+    fullFeatures: 'Полная 15-признаковая модель (Sentinel-2 + 13 национальных 30 м слоёв)',
+    partialFeaturesPrefix: 'Частичное покрытие слоёв (для отсутствующих слоёв — медиана):',
+    ndviOnlyFeatures: 'Резервный режим только по NDVI (пространственные признаки по медиане)',
     hotspotsHeading: '3. Приоритетные очаги для полевого выезда',
     noHotspots: 'Концентрированных очагов Высокого или Повышенного риска не выявлено.',
-    caveatHeading: 'Методологическое примечание',
+    caveatHeading: 'Методологическое и полевое примечание',
     caveatBody:
-      'Живой анализ полигона (модель v2) даёт изотонически откалиброванную оценку 5-летней вероятности деградации (Brier 0.232 -> 0.068 на LORO-CV), при этом заливка на карте и очаги выделяют относительные топ-10% (p90) внутри полигона. Статический 1 км атлас 6 регионов использует некалиброванный v1-индекс ранжирования. Статические слои не учитывают выпас скота, вырубку саксаула на топливо, грунтовые дороги и падение УГВ. Спад NDVI/NDMI отражает как рубки, так и засуху, выпас, пожары или смену культур; факт 2025–2030 не верифицирован до снимков 2030 года.',
+      'По ФАО FRA 2025 / ЕЭК ООН лесной фонд Узбекистана — 38 942 км² (8,8% территории: саксаульники, редколесья и посадки Приаралья) против ~140 тыс. га (0,31%) по Hansen >30%. Живой скоринг оценивает калиброванную 5-летнюю вероятность потери (кросс-валидация на 11 регионах: ROC-AUC 0.739, Brier 0.120) и выделяет топ-10% (p90) внутри полигона. Важно: в глубоких Кызылкумах и на Устюрте карта дорог OSM неполна (нет дороги на карте != нет доступа); выпас, выкорчёвка и УГВ напрямую не измеряются; итоги 2025–2030 не верифицированы до снимков 2030 года.',
     columns: ['#', 'Координаты', 'Площадь (га)', 'Пик риска', 'Высота / уклон', 'До жилья / пашни', 'Основной фактор'],
   },
   uz: {
@@ -182,22 +188,23 @@ const LABELS: Record<
       "Bahorgi efemerlar eslatmasi (mart–may): efemer o'tlar NDVI ni vaqtincha oshiradi; saksovulni baholash uchun yozgi tasvirlarni tekshiring.",
     aridHealthHeading: "Yarim cho'l / saksovul holati sinflari (O'zbekiston)",
     diagnosis: 'SWIR namlik tashxisi',
-    riskHeading: "2. 2025–2030 Yo'qotish Xavfi Bahosi (v2 kalibrlangan)",
-    overallTier: 'Umumiy xavf darajasi (kalibrlangan v2 ball)',
-    meanScore: "O'rtacha 5 yillik yo'qotish ehtimoli (v2)",
+    riskHeading: "2. 2025–2030 Yo'qotish Xavfi Bahosi",
+    overallTier: 'Umumiy xavf darajasi',
+    meanScore: "O'rtacha 5 yillik yo'qotish ehtimoli",
     maxScore: 'Maksimal ball',
     top10Share: 'Top-10% ustuvor qism (p90)',
     highElevShare: 'Yuqori + Oshgan xavf ulushi',
     priorMasked: "Ajratib tashlangan Hansen 2001–2024 eski yo'qotishlar",
     recoveredLoss: "2021-yilgacha tiklangan Hansen piksellari (NDVI >= 0.45)",
     featuresMode: 'Belgilar konveyeri',
-    fullFeatures: "To'liq 10 belgili model (Sentinel-2 + 30 m R2 qatlamlar)",
-    ndviOnlyFeatures: 'Faqat NDVI rejimi (9 ta belgi mediana bilan)',
+    fullFeatures: "To'liq 15 belgili fazoviy model (Sentinel-2 + 13 ta 30 m qatlam)",
+    partialFeaturesPrefix: 'Qisman fazoviy qamrov (ayrim qatlamlar uchun mediana):',
+    ndviOnlyFeatures: 'Faqat NDVI rejimi (fazoviy belgilar mediana bilan)',
     hotspotsHeading: "3. Dala tekshiruvi uchun ustuvor o'choqlar",
     noHotspots: "To'plangan Yuqori yoki Oshgan xavfli o'choqlar topilmadi.",
-    caveatHeading: 'Metodologik eslatma',
+    caveatHeading: 'Metodologik va dala eslatmasi',
     caveatBody:
-      "Jonli poligon tahlili (v2) izotonik kalibrlangan 5 yillik o'simlik yo'qotish ehtimolini (Brier 0.232 -> 0.068 LORO-CV da) baholaydi, xaritadagi ranglar va o'choqlar esa poligon ichidagi nisbiy top-10% (p90) qismni ko'rsatadi. Statik 1 km 6 hududli atlas kalibrlanmagan v1 reytingdan foydalanadi. Statik qatlamlar chorva boqish, o'tin/saksovul kovlash, tuproq yo'llar va yerosti suvi pasayishini hisobga olmaydi. Yo'qotish kesish, qurg'oqchilik, yaylov, yong'in yoki ekin almashinuvini o'z ichiga oladi; 2030 tasvirlarigacha tasdiqlanmagan.",
+      "FAO FRA 2025 / UNECE bo'yicha O'zbekiston o'rmon fondi 38 942 km² (8.8%: asosan saksovulzorlar va Orolbo'yi ekishlari), Hansen >30% esa atigi ~140 ming ga (0.31%). Jonli tahlil kalibrlangan 5 yillik yo'qotish ehtimolini (11 hudud kross-validatsiya: ROC-AUC 0.739, Brier 0.120) baholaydi va poligon ichidagi nisbiy top-10% (p90) qismni ko'rsatadi. Eslatma: chuqur Qizilqum va Ustyurtda OSM tuproq yo'llari xaritalanishi to'liq emas (xaritada yo'l yo'qligi kirish yo'q degani emas); yaylov bosimi, o'tin kovlash va yerosti suvi pasayishi bevosita o'lchanmaydi; 2025–2030 baholari 2030 tasvirlarigacha tasdiqlanmagan.",
     columns: ['#', 'Koordinata', 'Maydon (ga)', 'Pik ball', 'Balandlik / qiyalik', 'Aholi / ekin masofa', 'Asosiy omil'],
   },
 };
@@ -280,9 +287,12 @@ export function buildFieldBriefMarkdown(params: FieldBriefParams): string {
     lines.push(`- **${L.meanScore}**: ${riskSummary.meanRisk.toFixed(3)} (${L.maxScore}: ${riskSummary.maxRisk.toFixed(3)})`);
     lines.push(`- **${L.top10Share}**: ${riskSummary.highSharePct.toFixed(1)}%`);
     lines.push(`- **${L.highElevShare}**: ${riskSummary.highElevatedPct.toFixed(1)}%`);
-    lines.push(
-      `- **${L.featuresMode}**: ${riskSummary.hasFullCovariates ? L.fullFeatures : L.ndviOnlyFeatures}`
-    );
+    const featuresLine = !riskSummary.hasFullCovariates
+      ? L.ndviOnlyFeatures
+      : (riskSummary.missingV3Layers?.length ?? 0) > 0
+        ? `${L.partialFeaturesPrefix} ${riskSummary.missingV3Layers!.join(', ')} (${riskSummary.v3LayersLoaded ?? 0}/${riskSummary.v3LayersTotal ?? 5})`
+        : L.fullFeatures;
+    lines.push(`- **${L.featuresMode}**: ${featuresLine}`);
     if ((riskSummary.priorLossPixels ?? 0) > 0) {
       lines.push(`- **${L.priorMasked}**: ${riskSummary.priorLossPixels?.toLocaleString()}`);
     }
@@ -394,7 +404,12 @@ export function buildFieldBriefText(params: FieldBriefParams): string {
     lines.push(`${L.meanScore}: ${riskSummary.meanRisk.toFixed(3)} (${L.maxScore}: ${riskSummary.maxRisk.toFixed(3)})`);
     lines.push(`${L.top10Share}: ${riskSummary.highSharePct.toFixed(1)}%`);
     lines.push(`${L.highElevShare}: ${riskSummary.highElevatedPct.toFixed(1)}%`);
-    lines.push(`${L.featuresMode}: ${riskSummary.hasFullCovariates ? L.fullFeatures : L.ndviOnlyFeatures}`);
+    const featuresLine = !riskSummary.hasFullCovariates
+      ? L.ndviOnlyFeatures
+      : (riskSummary.missingV3Layers?.length ?? 0) > 0
+        ? `${L.partialFeaturesPrefix} ${riskSummary.missingV3Layers!.join(', ')} (${riskSummary.v3LayersLoaded ?? 0}/${riskSummary.v3LayersTotal ?? 5})`
+        : L.fullFeatures;
+    lines.push(`${L.featuresMode}: ${featuresLine}`);
     if ((riskSummary.priorLossPixels ?? 0) > 0) {
       lines.push(`${L.priorMasked}: ${riskSummary.priorLossPixels?.toLocaleString()}`);
     }

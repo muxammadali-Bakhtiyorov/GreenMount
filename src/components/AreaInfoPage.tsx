@@ -5,7 +5,6 @@ import {
   AlertTriangle,
   ArrowLeft,
   Check,
-  CheckCircle2,
   Copy,
   Crosshair,
   Download,
@@ -651,15 +650,6 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
             </div>
           </div>
         )}
-
-        <div className="p-3 rounded bg-slate-50 border border-slate-200 text-[11px] text-slate-600 leading-relaxed space-y-1.5">
-          <div>
-            <strong>{t.methodologyCaveatsHeading}:</strong> {t.methodologyBannerBody}
-          </div>
-          <div className="text-slate-700">
-            <strong>{t.activeModelStatusTitle}:</strong> {t.activeModelStatusBody}
-          </div>
-        </div>
       </section>
 
       {/* Custom Drafted Area Report (if user drew a polygon/box on the map) */}
@@ -716,6 +706,9 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                     springEphemeralWarning: clientMlResult.springEphemeralWarning,
                     modelVersion: clientMlResult.modelVersion,
                     hasFullCovariates: !clientMlResult.isRelativeFallback,
+                    v3LayersLoaded: clientMlResult.v3LayersLoaded,
+                    v3LayersTotal: clientMlResult.v3LayersTotal,
+                    missingV3Layers: clientMlResult.missingV3Layers,
                   },
                   hotspots,
                 });
@@ -1221,18 +1214,23 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                       </p>
                     </div>
                   </div>
-                ) : (
+                ) : clientMlResult.missingV3Layers.length > 0 ? (
                   <div
                     role="note"
-                    className="p-3 rounded bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 flex items-start gap-2.5 leading-relaxed"
+                    className="p-3 rounded bg-amber-50/90 border border-amber-200 text-xs text-amber-950 flex items-start gap-2.5 leading-relaxed"
                   >
-                    <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                     <div className="space-y-0.5">
-                      <div className="font-semibold">{t.clientMlFullNoteTitle}</div>
-                      <p className="text-emerald-900/90">{t.clientMlFullNoteBody}</p>
+                      <div className="font-semibold">
+                        {t.v3PartialNoticeTitle} ({clientMlResult.v3LayersLoaded}/
+                        {clientMlResult.v3LayersTotal} {t.v3ActiveLayersShort})
+                      </div>
+                      <p className="text-amber-900/90 font-mono text-[11px]">
+                        {t.v3PartialNoticeBodyPrefix} {clientMlResult.missingV3Layers.join(', ')}
+                      </p>
                     </div>
                   </div>
-                )}
+                ) : null}
 
                 {clientMlResult.vegetationMode === 'arid_saxaul' && (
                   <div
@@ -1292,16 +1290,9 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                     </div>
                   ))}
                 </div>
-                {((clientMlResult.priorLossPixels ?? 0) > 0 || clientMlResult.modelVersion) && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 font-mono tabular-nums">
-                    {(clientMlResult.priorLossPixels ?? 0) > 0 && (
-                      <span>
-                        {t.priorLossMaskedLabel}: {clientMlResult.priorLossPixels.toLocaleString()} {t.pxUnit}
-                      </span>
-                    )}
-                    {clientMlResult.modelVersion && (
-                      <span className="text-slate-400">{clientMlResult.modelVersion}</span>
-                    )}
+                {(clientMlResult.priorLossPixels ?? 0) > 0 && (
+                  <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+                    {t.priorLossMaskedLabel}: {clientMlResult.priorLossPixels.toLocaleString()} {t.pxUnit}
                   </div>
                 )}
               </div>

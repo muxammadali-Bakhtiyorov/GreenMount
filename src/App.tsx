@@ -63,7 +63,6 @@ import {
 } from './lib/cogCovariates';
 import {
   determineVegetationMode,
-  loadOptionalV2ModelParams,
   scoreNdviRasterClientSide,
   type ClientMlRiskResult,
 } from './lib/mlModel2030';
@@ -166,10 +165,9 @@ export default function App() {
     };
   }, []);
 
-  // Load region_summary.csv, risk_grid_1km.csv & optional v2 model params on startup
+  // Load region_summary.csv & risk_grid_1km.csv on startup
   useEffect(() => {
     let cancelled = false;
-    void loadOptionalV2ModelParams();
     setIsLoadingGrid(true);
     Promise.all([loadRegionSummary(), loadRiskGrid1Km()])
       .then(([summaries, grid]) => {
@@ -293,7 +291,7 @@ export default function App() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
   const [isMobileSheetExpanded, setIsMobileSheetExpanded] = useState<boolean>(false);
 
-  // Phase 4: Watchlist, Localized Hotspots & Field Inspection Route
+  // Watchlist, Localized Hotspots & Field Inspection Route
   const [watchlistItems, setWatchlistItems] = useState<WatchlistItem[]>(() => loadWatchlist());
   const [isWatchlistOpen, setIsWatchlistOpen] = useState<boolean>(false);
   const [showFieldRoute, setShowFieldRoute] = useState<boolean>(false);
@@ -409,16 +407,13 @@ export default function App() {
     setIsScoringCovariates(true);
     setCogFallbackReason(null);
 
-    Promise.all([
-      fetchCogCovariatesDetailed(
-        ndviResult.raster.bbox,
-        ndviResult.raster.width,
-        ndviResult.raster.height,
-        controller.signal
-      ),
-      loadOptionalV2ModelParams(),
-    ])
-      .then(([res]) => {
+    fetchCogCovariatesDetailed(
+      ndviResult.raster.bbox,
+      ndviResult.raster.width,
+      ndviResult.raster.height,
+      controller.signal
+    )
+      .then((res) => {
         if (cancelled) return;
         if (res.status === 'ok') {
           setCogFallbackReason(null);
@@ -502,6 +497,9 @@ export default function App() {
         consecutiveDeficitYears: clientMlResult.consecutiveDeficitYears,
         springEphemeralWarning: clientMlResult.springEphemeralWarning,
         modelVersion: clientMlResult.modelVersion,
+        v3LayersLoaded: clientMlResult.v3LayersLoaded,
+        v3LayersTotal: clientMlResult.v3LayersTotal,
+        missingV3Layers: clientMlResult.missingV3Layers,
       };
     }
 
@@ -1054,19 +1052,19 @@ export default function App() {
       setIsExportOpen(false);
       if (!clientMlResult.isRelativeFallback) {
         const header =
-          'lon,lat,ndvi2025,ndmi2025,risk_score,tier,elevation_m,slope_deg,qiyalik,treecover2000_pct,landcover,protected_flag,dist_settlement_m,dist_cropland_m';
+          'lon,lat,ndvi2025,ndmi2025,msavi2,risk_score,tier,elevation_m,slope_deg,qiyalik,treecover2000_pct,landcover,protected_flag,dist_settlement_m,dist_cropland_m,dist_water_m,dist_roads_m,s1_vh_vv_db,spring_vpd_kpa,spring_precip_mm';
         const rows = clientMlResult.samplePixels.map(
           (p) =>
-            `${p.lon},${p.lat},${p.ndvi2025.toFixed(4)},${p.ndmi2025 !== undefined ? p.ndmi2025.toFixed(4) : ''},${p.risk_score.toFixed(4)},${p.tier},${p.elevation ?? ''},${p.slope ?? ''},${p.qiyalik ?? ''},${p.treecover2000 ?? ''},${p.landcover ?? ''},${p.protected_flag ?? ''},${p.dist_settlement_m ?? ''},${p.dist_cropland_m ?? ''}`
+            `${p.lon},${p.lat},${p.ndvi2025.toFixed(4)},${p.ndmi2025 !== undefined ? p.ndmi2025.toFixed(4) : ''},${p.msavi2 !== undefined ? p.msavi2.toFixed(4) : ''},${p.risk_score.toFixed(4)},${p.tier},${p.elevation ?? ''},${p.slope ?? ''},${p.qiyalik ?? ''},${p.treecover2000 ?? ''},${p.landcover ?? ''},${p.protected_flag ?? ''},${p.dist_settlement_m ?? ''},${p.dist_cropland_m ?? ''},${p.dist_water_m ?? ''},${p.dist_roads_m ?? ''},${p.s1_vh_vv_db !== undefined ? p.s1_vh_vv_db.toFixed(3) : ''},${p.spring_vpd_kpa !== undefined ? p.spring_vpd_kpa.toFixed(3) : ''},${p.spring_precip_mm !== undefined ? p.spring_precip_mm.toFixed(2) : ''}`
         );
-        triggerDownload('client_ml_pixels_10f.csv', [header, ...rows].join('\n'), 'text/csv;charset=utf-8');
+        triggerDownload('greenmount_roi_pixels.csv', [header, ...rows].join('\n'), 'text/csv;charset=utf-8');
       } else {
-        const header = 'lon,lat,ndvi2025,ndmi2025,risk_score,tier';
+        const header = 'lon,lat,ndvi2025,ndmi2025,msavi2,risk_score,tier';
         const rows = clientMlResult.samplePixels.map(
           (p) =>
-            `${p.lon},${p.lat},${p.ndvi2025.toFixed(4)},${p.ndmi2025 !== undefined ? p.ndmi2025.toFixed(4) : ''},${p.risk_score.toFixed(4)},${p.tier}`
+            `${p.lon},${p.lat},${p.ndvi2025.toFixed(4)},${p.ndmi2025 !== undefined ? p.ndmi2025.toFixed(4) : ''},${p.msavi2 !== undefined ? p.msavi2.toFixed(4) : ''},${p.risk_score.toFixed(4)},${p.tier}`
         );
-        triggerDownload('client_ml_pixels.csv', [header, ...rows].join('\n'), 'text/csv;charset=utf-8');
+        triggerDownload('greenmount_roi_pixels_ndvi.csv', [header, ...rows].join('\n'), 'text/csv;charset=utf-8');
       }
     }
   }, [clientMlResult, guardrail?.state]);
