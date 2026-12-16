@@ -157,6 +157,13 @@ export const VALIDATION_METRICS = {
   liveBrier: 0.120,
   liveRegions: 11,
   liveEvalRows: 29590,
+  crossBorderRegion: 'arslanbob' as RegionId,
+  crossBorderRocAuc: 0.669,
+  crossBorderPrAuc: 0.083,
+  crossBorderBaseline: 0.028,
+  crossBorderTop10Lift: 3.10,
+  crossBorderBrier: 0.035,
+  crossBorderRows: 4762,
 } as const;
 
 export const TIER_ORDER: RiskTier[] = ['Low', 'Medium', 'Elevated', 'High'];

@@ -482,7 +482,7 @@ export default function App() {
         highElevPct: clientMlResult.highElevPct,
         topRiskPct: clientMlResult.highSharePct,
         regionLabels: overlapRegions,
-        multiRegion: Boolean(shapeAnalysis && shapeAnalysis.regions.length > 1),
+        multiRegion: false,
         hasRegionOverlap: Boolean(hasRegionOverlap),
         source: 'client-ml',
         isRelativeFallback: clientMlResult.isRelativeFallback,
@@ -1571,6 +1571,7 @@ export default function App() {
                     }
                     setPage('area-info');
                   }}
+                  onOpenMethodology={() => setIsGuideOpen(true)}
                   onClear={() => {
                     if (activeShape) handleClearShape();
                     else handleSelectRegion('all');

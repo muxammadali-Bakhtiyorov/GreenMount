@@ -23,6 +23,7 @@ import {
   getAridHealthClassLabel,
   getCauseHintLabel,
   getNdviClassLabel,
+  getOptionalLayerLabel,
   translations,
   type Language,
 } from '../lib/i18n';
@@ -1147,6 +1148,13 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">{t.riskSubtitle}</p>
               </div>
+              <button
+                type="button"
+                onClick={onOpenMethodology}
+                className="text-xs font-medium text-sky-700 hover:text-sky-900 underline underline-offset-2 whitespace-nowrap"
+              >
+                {t.methodologyLinkBtn}
+              </button>
             </div>
 
             {isNdviAnalyzing ? (
@@ -1185,12 +1193,6 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                   )}
                 </div>
 
-                {shapeAnalysis && shapeAnalysis.regions.length > 1 && (
-                  <div className="p-2.5 rounded bg-amber-50 border border-amber-200 text-xs text-amber-900">
-                    {t.multiRegionWarning}
-                  </div>
-                )}
-
                 {clientMlResult.isRelativeFallback ? (
                   <div
                     role="note"
@@ -1217,30 +1219,19 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
                 ) : clientMlResult.missingV3Layers.length > 0 ? (
                   <div
                     role="note"
-                    className="p-3 rounded bg-amber-50/90 border border-amber-200 text-xs text-amber-950 flex items-start gap-2.5 leading-relaxed"
+                    className="px-3 py-2 rounded bg-slate-50 border border-slate-200 text-xs text-slate-700 leading-relaxed"
                   >
-                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                    <div className="space-y-0.5">
-                      <div className="font-semibold">
-                        {t.v3PartialNoticeTitle} ({clientMlResult.v3LayersLoaded}/
-                        {clientMlResult.v3LayersTotal} {t.v3ActiveLayersShort})
-                      </div>
-                      <p className="text-amber-900/90 font-mono text-[11px]">
-                        {t.v3PartialNoticeBodyPrefix} {clientMlResult.missingV3Layers.join(', ')}
-                      </p>
-                    </div>
+                    <span className="font-semibold text-slate-800">
+                      {t.v3PartialNoticeTitle} ({clientMlResult.v3LayersLoaded}/
+                      {clientMlResult.v3LayersTotal} {t.v3ActiveLayersShort})
+                    </span>
+                    : {t.v3PartialNoticeBodyPrefix}{' '}
+                    {clientMlResult.missingV3Layers
+                      .map((k) => getOptionalLayerLabel(k, lang))
+                      .join(', ')}
+                    .
                   </div>
                 ) : null}
-
-                {clientMlResult.vegetationMode === 'arid_saxaul' && (
-                  <div
-                    role="note"
-                    className="p-3 rounded bg-amber-50/80 border border-amber-200 text-xs text-amber-950 space-y-0.5 leading-relaxed"
-                  >
-                    <div className="font-semibold">{t.aridModeTitle}</div>
-                    <p className="text-amber-900/90">{t.aridModeBody}</p>
-                  </div>
-                )}
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs font-mono tabular-nums">
                   <div className="p-3 rounded bg-slate-50 border border-slate-200">
