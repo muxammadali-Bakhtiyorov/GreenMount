@@ -222,7 +222,7 @@ export const translations = {
     refreshRisk: 'Refresh Risk Forecast',
     scoredGridCells: 'Scored 30 m Pixels',
     meanRiskScore: 'Mean Risk Score',
-    meanSlope: 'Mean Slope (Qiyalik)',
+    meanSlope: 'Mean Slope',
     noVegRiskEmpty: 'Bare ground/water only (NDVI < 0.06 or MSAVI2 < 0.03) — no vegetated cover to score.',
     noRiskRunYet:
       'Complete the Current NDVI analysis above to compute live 30 m vegetation loss risk scores for this drafted area.',

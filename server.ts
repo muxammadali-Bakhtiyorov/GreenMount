@@ -65,7 +65,8 @@ async function startServer() {
     res.json({
       ok: true,
       pipeline: 'greenmount-2025-2030',
-      model: 'logit_spline_2025_2030',
+      model: 'phase5_2025_v3_biome_stratified',
+      modelFeatures: 15,
       regions: [
         'arslanbob',
         'baysun',
@@ -73,6 +74,19 @@ async function startServer() {
         'chatkal_west',
         'nuratau',
         'tugai_amudarya',
+      ],
+      trainingStrata: [
+        'aralkum_saxaul',
+        'arslanbob',
+        'baysun',
+        'charvak',
+        'chatkal_west',
+        'kyzylkum_saxaul',
+        'nuratau',
+        'tugai_amudarya',
+        'tugai_syrdarya',
+        'tugai_zarafshan',
+        'zaamin',
       ],
     });
   });

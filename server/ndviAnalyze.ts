@@ -136,6 +136,15 @@ export interface NdviAnalyzeResponse {
   };
 }
 
+interface StacAssetMetadata {
+  href: string;
+  'raster:bands'?: Array<{
+    scale?: number;
+    offset?: number;
+    nodata?: number;
+  }>;
+}
+
 interface StacFeature {
   id: string;
   properties: {
@@ -143,15 +152,17 @@ interface StacFeature {
     'eo:cloud_cover': number;
     'proj:code'?: string;
     'proj:epsg'?: number;
+    's2:processing_baseline'?: string;
+    'earthsearch:boa_offset_applied'?: boolean;
   };
   assets: {
-    blue?: { href: string };
-    green?: { href: string };
-    red?: { href: string };
-    nir?: { href: string };
-    swir16?: { href: string };
-    swir22?: { href: string };
-    scl?: { href: string };
+    blue?: StacAssetMetadata;
+    green?: StacAssetMetadata;
+    red?: StacAssetMetadata;
+    nir?: StacAssetMetadata;
+    swir16?: StacAssetMetadata;
+    swir22?: StacAssetMetadata;
+    scl?: StacAssetMetadata;
   };
 }
 
@@ -245,8 +256,30 @@ function assertSafeRemoteGeoTiffUrl(rawUrl: string): string {
   return parsed.toString();
 }
 
+const ANALYZE_CACHE_TTL_MS = 15 * 60 * 1000;
+const COG_READ_TIMEOUT_MS = 12_000;
+
 const tiffCache = new Map<string, Promise<GeoTIFF>>();
-const analyzeCache = new Map<string, NdviAnalyzeResponse>();
+const analyzeCache = new Map<string, { value: NdviAnalyzeResponse; expiresAt: number }>();
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return new Promise<T>((resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    promise.then(
+      (val) => {
+        if (timer) clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        if (timer) clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
 
 function getTiff(url: string): Promise<GeoTIFF> {
   const safeUrl = assertSafeRemoteGeoTiffUrl(url);
@@ -256,13 +289,98 @@ function getTiff(url: string): Promise<GeoTIFF> {
       const oldest = tiffCache.keys().next().value;
       if (oldest) tiffCache.delete(oldest);
     }
-    p = fromUrl(safeUrl).catch((err) => {
+    p = withTimeout(fromUrl(safeUrl), COG_READ_TIMEOUT_MS, 'GeoTIFF header read').catch((err) => {
       tiffCache.delete(safeUrl);
       throw err;
     });
     tiffCache.set(safeUrl, p);
   }
   return p;
+}
+
+async function readTiffWindowResilient(
+  url: string,
+  utmBox: [number, number, number, number],
+  width: number,
+  height: number,
+  resampleMethod: 'bilinear' | 'nearest'
+): Promise<ArrayLike<number>> {
+  const safeUrl = assertSafeRemoteGeoTiffUrl(url);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const tiff = await getTiff(safeUrl);
+      const rasters = await withTimeout(
+        tiff.readRasters({ bbox: utmBox, width, height, resampleMethod }),
+        COG_READ_TIMEOUT_MS,
+        'COG raster window read'
+      );
+      return rasters[0] as ArrayLike<number>;
+    } catch (err) {
+      tiffCache.delete(safeUrl);
+      if (attempt === 1) throw err;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  }
+  throw new Error('COG raster window read failed.');
+}
+
+function projectWgs84BboxToUtm(
+  bbox: [number, number, number, number],
+  utm: string
+): [number, number, number, number] {
+  const [minLon, minLat, maxLon, maxLat] = bbox;
+  const corners: [number, number][] = [
+    proj4('EPSG:4326', utm, [minLon, minLat]),
+    proj4('EPSG:4326', utm, [minLon, maxLat]),
+    proj4('EPSG:4326', utm, [maxLon, minLat]),
+    proj4('EPSG:4326', utm, [maxLon, maxLat]),
+  ];
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const [x, y] of corners) {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  return [minX, minY, maxX, maxY];
+}
+
+interface BandCalibration {
+  scale: number;
+  offset: number;
+  nodata: number;
+}
+
+function getStacBandCalibration(
+  feat: StacFeature,
+  bandKey: keyof StacFeature['assets']
+): BandCalibration {
+  const meta = feat.assets[bandKey]?.['raster:bands']?.[0];
+  const scale = typeof meta?.scale === 'number' && Number.isFinite(meta.scale) ? meta.scale : 0.0001;
+  const nodata = typeof meta?.nodata === 'number' && Number.isFinite(meta.nodata) ? meta.nodata : 0;
+  if (typeof meta?.offset === 'number' && Number.isFinite(meta.offset)) {
+    return { scale, offset: meta.offset, nodata };
+  }
+  const pbNum = Number.parseFloat(feat.properties['s2:processing_baseline'] ?? '');
+  const hasBoaOffset =
+    feat.properties['earthsearch:boa_offset_applied'] === true ||
+    (Number.isFinite(pbNum) && pbNum >= 4.0);
+  return {
+    scale,
+    offset: hasBoaOffset ? -0.1 : 0,
+    nodata,
+  };
+}
+
+function rawDnToReflectance(dn: number, cal: BandCalibration): number {
+  if (!Number.isFinite(dn) || dn <= 0 || dn === cal.nodata) return Number.NaN;
+  if (dn <= 2 && cal.scale === 0.0001 && cal.offset === 0) {
+    return Math.max(0, Math.min(1.5, dn));
+  }
+  return Math.max(0, Math.min(1.5, dn * cal.scale + cal.offset));
 }
 
 function computeGeodesicAreaHa(coords: [number, number][]): number {
@@ -584,23 +702,36 @@ async function searchStacScenes(
   const thresholds = relaxedCap > cloudCap ? [cloudCap, relaxedCap] : [cloudCap];
 
   for (const threshold of thresholds) {
-    const resp = await fetch(STAC_API_URL, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      signal: AbortSignal.timeout(15_000),
-      body: JSON.stringify({
-        collections: ['sentinel-2-l2a'],
-        bbox,
-        datetime: `${cleanStart}T00:00:00Z/${cleanEnd}T23:59:59Z`,
-        query: { 'eo:cloud_cover': { lt: threshold } },
-        limit: 40,
-      }),
-    });
-    if (!resp.ok) {
-      throw new Error(`Sentinel-2 STAC search failed (${resp.status}).`);
+    let data: { features?: StacFeature[] } | null = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const resp = await fetch(STAC_API_URL, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          signal: AbortSignal.timeout(10_000),
+          body: JSON.stringify({
+            collections: ['sentinel-2-l2a'],
+            bbox,
+            datetime: `${cleanStart}T00:00:00Z/${cleanEnd}T23:59:59Z`,
+            query: { 'eo:cloud_cover': { lt: threshold } },
+            limit: 40,
+          }),
+        });
+        if (!resp.ok) {
+          if ((resp.status === 429 || resp.status >= 500) && attempt === 0) {
+            await new Promise((r) => setTimeout(r, 250));
+            continue;
+          }
+          throw new Error(`Sentinel-2 STAC search failed (${resp.status}).`);
+        }
+        data = (await resp.json()) as { features?: StacFeature[] };
+        break;
+      } catch (err) {
+        if (attempt === 1) throw err;
+        await new Promise((r) => setTimeout(r, 250));
+      }
     }
-    const data = (await resp.json()) as { features?: StacFeature[] };
-    const candidates = (data.features ?? []).filter((f) => {
+    const candidates = (data?.features ?? []).filter((f) => {
       if (!f.assets?.red?.href || !f.assets?.nir?.href) return false;
       try {
         assertSafeRemoteGeoTiffUrl(f.assets.red.href);
@@ -612,14 +743,19 @@ async function searchStacScenes(
     });
     if (candidates.length === 0) continue;
 
-    // Deduplicate by calendar day (prefer lowest cloud cover per day), then sort chronologically
+    // Deduplicate by calendar day (prefer lowest cloud cover, breaking ties in favor of reprocessed PB04+ scenes)
     const bestByDay = new Map<string, StacFeature>();
     for (const c of candidates) {
       const day = c.properties.datetime.slice(0, 10);
       const existing = bestByDay.get(day);
+      const cCloud = c.properties['eo:cloud_cover'] ?? 100;
+      const eCloud = existing?.properties['eo:cloud_cover'] ?? 100;
       if (
         !existing ||
-        (c.properties['eo:cloud_cover'] ?? 100) < (existing.properties['eo:cloud_cover'] ?? 100)
+        cCloud < eCloud ||
+        (Math.abs(cCloud - eCloud) < 0.05 &&
+          c.properties['earthsearch:boa_offset_applied'] === true &&
+          existing.properties['earthsearch:boa_offset_applied'] !== true)
       ) {
         bestByDay.set(day, c);
       }
@@ -708,33 +844,26 @@ async function readSceneNdvi(
   const centerLon = (minLon + maxLon) / 2;
   const centerLat = (minLat + maxLat) / 2;
   const utm = getUtmProj(feat, centerLon, centerLat);
-  const [minX, minY] = proj4('EPSG:4326', utm, [minLon, minLat]);
-  const [maxX, maxY] = proj4('EPSG:4326', utm, [maxLon, maxLat]);
-  const utmBox: [number, number, number, number] = [minX, minY, maxX, maxY];
+  const utmBox = projectWgs84BboxToUtm(bbox, utm);
 
-  const [rRas, nRas, swirRas, sclRas] = await Promise.all([
-    getTiff(feat.assets.red!.href).then((t) =>
-      t.readRasters({ bbox: utmBox, width, height, resampleMethod: 'bilinear' })
-    ),
-    getTiff(feat.assets.nir!.href).then((t) =>
-      t.readRasters({ bbox: utmBox, width, height, resampleMethod: 'bilinear' })
-    ),
+  const [redArr, nirArr, swirArr, sclArr] = await Promise.all([
+    readTiffWindowResilient(feat.assets.red!.href, utmBox, width, height, 'bilinear'),
+    readTiffWindowResilient(feat.assets.nir!.href, utmBox, width, height, 'bilinear'),
     feat.assets.swir16?.href
-      ? getTiff(feat.assets.swir16.href)
-          .then((t) => t.readRasters({ bbox: utmBox, width, height, resampleMethod: 'bilinear' }))
-          .catch(() => null)
+      ? readTiffWindowResilient(feat.assets.swir16.href, utmBox, width, height, 'bilinear').catch(
+          () => null
+        )
       : Promise.resolve(null),
     feat.assets.scl?.href
-      ? getTiff(feat.assets.scl.href).then((t) =>
-          t.readRasters({ bbox: utmBox, width, height, resampleMethod: 'nearest' })
+      ? readTiffWindowResilient(feat.assets.scl.href, utmBox, width, height, 'nearest').catch(
+          () => null
         )
       : Promise.resolve(null),
   ]);
 
-  const redArr = rRas[0] as ArrayLike<number>;
-  const nirArr = nRas[0] as ArrayLike<number>;
-  const swirArr = swirRas ? (swirRas[0] as ArrayLike<number>) : null;
-  const sclArr = sclRas ? (sclRas[0] as ArrayLike<number>) : null;
+  const redCal = getStacBandCalibration(feat, 'red');
+  const nirCal = getStacBandCalibration(feat, 'nir');
+  const swirCal = getStacBandCalibration(feat, 'swir16');
   const clearMask = buildSclClearMask(sclArr, width, height);
 
   const out = new Float32Array(width * height);
@@ -746,34 +875,19 @@ async function readSceneNdvi(
 
   for (let i = 0; i < out.length; i++) {
     if (!clearMask[i]) continue;
-    const red = Number(redArr[i]);
-    const nir = Number(nirArr[i]);
-    if (
-      Number.isFinite(red) &&
-      Number.isFinite(nir) &&
-      red > 0 &&
-      nir > 0 &&
-      nir + red > 0
-    ) {
-      out[i] = Math.max(-1, Math.min(1, (nir - red) / (nir + red)));
-      const scale = red > 2 || nir > 2 ? 10000 : 1;
-      const rRef = Math.max(0, Math.min(1.5, red / scale));
-      const nRef = Math.max(0, Math.min(1.5, nir / scale));
+    const rRef = rawDnToReflectance(Number(redArr[i]), redCal);
+    const nRef = rawDnToReflectance(Number(nirArr[i]), nirCal);
+    if (Number.isFinite(rRef) && Number.isFinite(nRef) && nRef + rRef > 1e-4) {
+      out[i] = Math.max(-1, Math.min(1, (nRef - rRef) / (nRef + rRef)));
       const term = (2 * nRef + 1) ** 2 - 8 * (nRef - rRef);
       const safeRadicand = Math.max(0, term);
       const msaviVal = (2 * nRef + 1 - Math.sqrt(safeRadicand)) / 2;
       outMsavi2[i] = Math.max(-1, Math.min(1, msaviVal));
     }
     if (swirArr) {
-      const swir = Number(swirArr[i]);
-      if (
-        Number.isFinite(nir) &&
-        Number.isFinite(swir) &&
-        nir > 0 &&
-        swir > 0 &&
-        nir + swir > 0
-      ) {
-        outNdmi[i] = Math.max(-1, Math.min(1, (nir - swir) / (nir + swir)));
+      const sRef = rawDnToReflectance(Number(swirArr[i]), swirCal);
+      if (Number.isFinite(nRef) && Number.isFinite(sRef) && nRef + sRef > 1e-4) {
+        outNdmi[i] = Math.max(-1, Math.min(1, (nRef - sRef) / (nRef + sRef)));
       }
     }
   }
@@ -1046,7 +1160,12 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
   });
 
   const cached = analyzeCache.get(cacheKey);
-  if (cached) return cached;
+  if (cached) {
+    if (cached.expiresAt > Date.now()) {
+      return cached.value;
+    }
+    analyzeCache.delete(cacheKey);
+  }
 
   const centerLon = (minLon + maxLon) / 2;
   const centerLat = (minLat + maxLat) / 2;
@@ -1121,8 +1240,8 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
     }
   }
 
-  const [sceneReadings, baselineReadings, rawSeasonalBaseline] = await Promise.all([
-    Promise.all(scenes.map((s) => readSceneNdvi(s, bbox, width, height))),
+  const [rawSceneReadings, baselineReadings, rawSeasonalBaseline] = await Promise.all([
+    Promise.all(scenes.map((s) => readSceneNdvi(s, bbox, width, height).catch(() => null))),
     baselineYear && baseStartDate && baseEndDate
       ? searchStacScenes(
           bbox,
@@ -1130,12 +1249,24 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
           baseEndDate,
           Math.max(maxCloud, 25),
           3
-        ).then((bRes) => Promise.all(bRes.scenes.map((s) => readSceneNdvi(s, bbox, width, height))))
+        )
+          .then((bRes) =>
+            Promise.all(
+              bRes.scenes.map((s) => readSceneNdvi(s, bbox, width, height).catch(() => null))
+            )
+          )
+          .then((list) => list.filter((x): x is NonNullable<typeof x> => x !== null))
+          .catch(() => [])
       : Promise.resolve([]),
     computeSeasonalBaseline(bbox, ring, startDate, endDate, maxCloud, width, height).catch(
       () => undefined
     ),
   ]);
+
+  const sceneReadings = rawSceneReadings.filter((x): x is NonNullable<typeof x> => x !== null);
+  if (sceneReadings.length === 0) {
+    throw new Error('Failed to read Sentinel-2 raster bands from STAC COGs.');
+  }
 
   // Build time-series per scene (NDVI + SWIR NDMI moisture index)
   const timeSeries: NdviTimePoint[] = [];
@@ -1600,11 +1731,15 @@ export async function runNdviAnalyze(input: NdviAnalyzeInput): Promise<NdviAnaly
     },
   };
 
+  const now = Date.now();
+  for (const [k, entry] of analyzeCache.entries()) {
+    if (entry.expiresAt <= now) analyzeCache.delete(k);
+  }
   if (analyzeCache.size >= 20) {
     const oldest = analyzeCache.keys().next().value;
     if (oldest) analyzeCache.delete(oldest);
   }
-  analyzeCache.set(cacheKey, result);
+  analyzeCache.set(cacheKey, { value: result, expiresAt: now + ANALYZE_CACHE_TTL_MS });
   return result;
 }
 
@@ -1668,37 +1803,37 @@ export async function generateNdviGeoTiff(
   const centerLon = (minLon + maxLon) / 2;
   const centerLat = (minLat + maxLat) / 2;
   const utm = getUtmProj(feat, centerLon, centerLat);
-  const [minX, minY] = proj4('EPSG:4326', utm, [minLon, minLat]);
-  const [maxX, maxY] = proj4('EPSG:4326', utm, [maxLon, maxLat]);
-  const utmBox: [number, number, number, number] = [minX, minY, maxX, maxY];
+  const utmBox = projectWgs84BboxToUtm(bbox, utm);
 
-  const bandHrefs = [
-    feat.assets.blue?.href,
-    feat.assets.green?.href,
-    feat.assets.red?.href,
-    feat.assets.nir?.href,
-    feat.assets.swir16?.href,
-    feat.assets.swir22?.href,
+  const bandSpecs: Array<{
+    key: keyof StacFeature['assets'];
+    href?: string;
+    required: boolean;
+  }> = [
+    { key: 'blue', href: feat.assets.blue?.href, required: false },
+    { key: 'green', href: feat.assets.green?.href, required: false },
+    { key: 'red', href: feat.assets.red?.href, required: true },
+    { key: 'nir', href: feat.assets.nir?.href, required: true },
+    { key: 'swir16', href: feat.assets.swir16?.href, required: false },
+    { key: 'swir22', href: feat.assets.swir22?.href, required: false },
   ];
 
   const [bandArrays, sclRaw] = await Promise.all([
     Promise.all(
-      bandHrefs.map((href) =>
-        href
-          ? getTiff(href)
-              .then((t) => t.readRasters({ bbox: utmBox, width, height, resampleMethod: 'bilinear' }))
-              .then((r) => r[0] as ArrayLike<number>)
-          : Promise.resolve(null)
-      )
+      bandSpecs.map(({ href, required }) => {
+        if (!href) return Promise.resolve(null);
+        const readPromise = readTiffWindowResilient(href, utmBox, width, height, 'bilinear');
+        return required ? readPromise : readPromise.catch(() => null);
+      })
     ),
     feat.assets.scl?.href
-      ? getTiff(feat.assets.scl.href)
-          .then((t) => t.readRasters({ bbox: utmBox, width, height, resampleMethod: 'nearest' }))
-          .then((r) => r[0] as ArrayLike<number>)
-          .catch(() => null)
+      ? readTiffWindowResilient(feat.assets.scl.href, utmBox, width, height, 'nearest').catch(
+          () => null
+        )
       : Promise.resolve(null),
   ]);
 
+  const bandCals = bandSpecs.map(({ key }) => getStacBandCalibration(feat, key));
   const clearMask = buildSclClearMask(sclRaw, width, height);
   const numBands = 6;
   const interleaved = new Float32Array(width * height * numBands);
@@ -1706,8 +1841,12 @@ export async function generateNdviGeoTiff(
     const inside = ndvi[i] !== null && clearMask[i] === 1;
     for (let b = 0; b < numBands; b++) {
       const arr = bandArrays[b];
-      const val = inside && arr ? Number(arr[i]) : Number.NaN;
-      interleaved[i * numBands + b] = Number.isFinite(val) && val > 0 ? val : Number.NaN;
+      if (!inside || !arr) {
+        interleaved[i * numBands + b] = Number.NaN;
+        continue;
+      }
+      const refl = rawDnToReflectance(Number(arr[i]), bandCals[b]);
+      interleaved[i * numBands + b] = Number.isFinite(refl) ? refl : Number.NaN;
     }
   }
 

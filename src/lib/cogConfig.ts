@@ -32,6 +32,8 @@ export interface CogBandSpec {
   units: string;
   scale?: number;
   resampleMethod?: 'nearest' | 'bilinear';
+  minValid?: number;
+  maxValid?: number;
 }
 
 export const COG_BAND_SPECS: Record<CogBandKey, CogBandSpec> = {
@@ -41,6 +43,8 @@ export const COG_BAND_SPECS: Record<CogBandKey, CogBandSpec> = {
     dtype: 'int16',
     nodata: -32768,
     units: 'meters',
+    minValid: -500,
+    maxValid: 8000,
   },
   slope: {
     key: 'slope',
@@ -48,6 +52,8 @@ export const COG_BAND_SPECS: Record<CogBandKey, CogBandSpec> = {
     dtype: 'uint8',
     nodata: 255,
     units: 'degrees',
+    minValid: 0,
+    maxValid: 90,
   },
   aspect: {
     key: 'aspect',
@@ -55,6 +61,8 @@ export const COG_BAND_SPECS: Record<CogBandKey, CogBandSpec> = {
     dtype: 'uint16',
     nodata: 65535,
     units: 'degrees',
+    minValid: 0,
+    maxValid: 360,
   },
   treecover2000: {
     key: 'treecover2000',
@@ -62,6 +70,8 @@ export const COG_BAND_SPECS: Record<CogBandKey, CogBandSpec> = {
     dtype: 'uint8',
     nodata: 255,
     units: 'percent',
+    minValid: 0,
+    maxValid: 100,
   },
   protected_flag: {
     key: 'protected_flag',
@@ -69,6 +79,8 @@ export const COG_BAND_SPECS: Record<CogBandKey, CogBandSpec> = {
     dtype: 'uint8',
     nodata: 255,
     units: 'binary',
+    minValid: 0,
+    maxValid: 1,
   },
   landcover: {
     key: 'landcover',
@@ -76,6 +88,8 @@ export const COG_BAND_SPECS: Record<CogBandKey, CogBandSpec> = {
     dtype: 'uint8',
     nodata: 255,
     units: 'esa_worldcover_code',
+    minValid: 10,
+    maxValid: 100,
   },
   dist_settlement_m: {
     key: 'dist_settlement_m',
@@ -83,6 +97,8 @@ export const COG_BAND_SPECS: Record<CogBandKey, CogBandSpec> = {
     dtype: 'uint16',
     nodata: 65535,
     units: 'meters',
+    minValid: 0,
+    maxValid: MAX_DISTANCE_COVARIATE_M,
   },
   dist_cropland_m: {
     key: 'dist_cropland_m',
@@ -90,6 +106,8 @@ export const COG_BAND_SPECS: Record<CogBandKey, CogBandSpec> = {
     dtype: 'uint16',
     nodata: 65535,
     units: 'meters',
+    minValid: 0,
+    maxValid: MAX_DISTANCE_COVARIATE_M,
   },
 };
 
@@ -100,6 +118,8 @@ export const OPTIONAL_HANSEN_LOSSYEAR_SPEC: CogBandSpec = {
   nodata: 255,
   units: 'year_offset_2000',
   resampleMethod: 'nearest',
+  minValid: 0,
+  maxValid: 30,
 };
 
 export const OPTIONAL_V3_BAND_SPECS: Record<OptionalV3BandKey, CogBandSpec> = {
@@ -110,7 +130,9 @@ export const OPTIONAL_V3_BAND_SPECS: Record<OptionalV3BandKey, CogBandSpec> = {
     nodata: 65535,
     units: 'meters',
     scale: 1,
-    resampleMethod: 'bilinear',
+    resampleMethod: 'nearest',
+    minValid: 0,
+    maxValid: MAX_DISTANCE_COVARIATE_M,
   },
   dist_roads_m: {
     key: 'dist_roads_m',
@@ -119,7 +141,9 @@ export const OPTIONAL_V3_BAND_SPECS: Record<OptionalV3BandKey, CogBandSpec> = {
     nodata: 65535,
     units: 'meters',
     scale: 1,
-    resampleMethod: 'bilinear',
+    resampleMethod: 'nearest',
+    minValid: 0,
+    maxValid: MAX_DISTANCE_COVARIATE_M,
   },
   s1_vh_vv_db: {
     key: 's1_vh_vv_db',
@@ -129,6 +153,8 @@ export const OPTIONAL_V3_BAND_SPECS: Record<OptionalV3BandKey, CogBandSpec> = {
     units: 'dB',
     scale: 0.01,
     resampleMethod: 'bilinear',
+    minValid: -45,
+    maxValid: 45,
   },
   spring_vpd_kpa: {
     key: 'spring_vpd_kpa',
@@ -138,6 +164,8 @@ export const OPTIONAL_V3_BAND_SPECS: Record<OptionalV3BandKey, CogBandSpec> = {
     units: 'kPa',
     scale: 0.01,
     resampleMethod: 'bilinear',
+    minValid: 0,
+    maxValid: 15,
   },
   spring_precip_mm: {
     key: 'spring_precip_mm',
@@ -147,6 +175,8 @@ export const OPTIONAL_V3_BAND_SPECS: Record<OptionalV3BandKey, CogBandSpec> = {
     units: 'mm',
     scale: 1,
     resampleMethod: 'bilinear',
+    minValid: 0,
+    maxValid: 5000,
   },
 };
 

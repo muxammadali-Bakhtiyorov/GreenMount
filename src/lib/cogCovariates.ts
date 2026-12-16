@@ -162,7 +162,9 @@ function normalizeBandArray(
   raw: ArrayLike<number>,
   nodata: number,
   expectedLength: number,
-  scale = 1
+  scale = 1,
+  minValid?: number,
+  maxValid?: number
 ): Float32Array {
   const out = new Float32Array(expectedLength);
   const len = Math.min(expectedLength, raw.length);
@@ -170,13 +172,85 @@ function normalizeBandArray(
   for (let i = 0; i < len; i++) {
     const v = Number(raw[i]);
     if (Number.isFinite(v) && v !== nodata) {
-      out[i] = hasScale ? v * scale : v;
+      const scaled = hasScale ? v * scale : v;
+      if (
+        (minValid !== undefined && scaled < minValid) ||
+        (maxValid !== undefined && scaled > maxValid)
+      ) {
+        out[i] = Number.NaN;
+      } else {
+        out[i] = scaled;
+      }
     } else {
       out[i] = Number.NaN;
     }
   }
   for (let i = len; i < expectedLength; i++) {
     out[i] = Number.NaN;
+  }
+  return out;
+}
+
+/**
+ * Bilinear resampling that strictly masks out NoData / non-finite neighbor pixels
+ * so sentinel values (e.g. 65535 or -32768) never bleed into valid coastal/border cells.
+ */
+function resampleMaskedBilinear(
+  raw: ArrayLike<number>,
+  inW: number,
+  inH: number,
+  outW: number,
+  outH: number,
+  nodata: number
+): Float32Array {
+  const out = new Float32Array(outW * outH);
+  if (inW <= 0 || inH <= 0) {
+    out.fill(Number.NaN);
+    return out;
+  }
+  const relX = inW / outW;
+  const relY = inH / outH;
+  for (let y = 0; y < outH; y++) {
+    const rawY = relY * y;
+    const yl = Math.min(inH - 1, Math.floor(rawY));
+    const yh = Math.min(inH - 1, Math.ceil(rawY));
+    const ty = rawY - yl;
+    for (let x = 0; x < outW; x++) {
+      const rawX = relX * x;
+      const xl = Math.min(inW - 1, Math.floor(rawX));
+      const xh = Math.min(inW - 1, Math.ceil(rawX));
+      const tx = rawX - xl;
+
+      const c00 = Number(raw[yl * inW + xl]);
+      const c10 = Number(raw[yl * inW + xh]);
+      const c01 = Number(raw[yh * inW + xl]);
+      const c11 = Number(raw[yh * inW + xh]);
+
+      const w00 = (1 - tx) * (1 - ty);
+      const w10 = tx * (1 - ty);
+      const w01 = (1 - tx) * ty;
+      const w11 = tx * ty;
+
+      let wSum = 0;
+      let vSum = 0;
+      if (Number.isFinite(c00) && c00 !== nodata) {
+        wSum += w00;
+        vSum += w00 * c00;
+      }
+      if (Number.isFinite(c10) && c10 !== nodata) {
+        wSum += w10;
+        vSum += w10 * c10;
+      }
+      if (Number.isFinite(c01) && c01 !== nodata) {
+        wSum += w01;
+        vSum += w01 * c01;
+      }
+      if (Number.isFinite(c11) && c11 !== nodata) {
+        wSum += w11;
+        vSum += w11 * c11;
+      }
+      out[y * outW + x] = wSum > 1e-6 ? vSum / wSum : Number.NaN;
+    }
   }
   return out;
 }
@@ -222,11 +296,27 @@ async function readCogBandRaster(
   const wY0 = Math.max(0, Math.min(imgH - 1, Math.min(rawY0, rawY1)));
   const wY1 = Math.max(wY0 + 1, Math.min(imgH, Math.max(rawY0, rawY1)));
 
+  const winW = wX1 - wX0;
+  const winH = wY1 - wY0;
+
+  if (resampleMethod === 'bilinear' && winW * winH <= 2_000_000) {
+    const nativeRasters = await usedImage.readRasters({
+      window: [wX0, wY0, wX1, wY1],
+      interleave: false,
+      fillValue: nodata,
+    });
+    const nativeArr = nativeRasters[0] as ArrayLike<number>;
+    if (winW === width && winH === height) {
+      return nativeArr;
+    }
+    return resampleMaskedBilinear(nativeArr, winW, winH, width, height, nodata);
+  }
+
   const rasters = await usedImage.readRasters({
     window: [wX0, wY0, wX1, wY1],
     width,
     height,
-    resampleMethod,
+    resampleMethod: 'nearest',
     interleave: false,
     fillValue: nodata,
   });
@@ -311,7 +401,17 @@ export async function fetchCogCovariatesDetailed(
             spec.nodata,
             spec.resampleMethod ?? 'nearest'
           );
-          return [key, normalizeBandArray(bandData, spec.nodata, expectedLength)] as const;
+          return [
+            key,
+            normalizeBandArray(
+              bandData,
+              spec.nodata,
+              expectedLength,
+              spec.scale ?? 1,
+              spec.minValid,
+              spec.maxValid
+            ),
+          ] as const;
         })
       ),
       fetchCovariatesManifest(baseUrl),
@@ -337,7 +437,10 @@ export async function fetchCogCovariatesDetailed(
             hansenLossArr = normalizeBandArray(
               rawLoss,
               OPTIONAL_HANSEN_LOSSYEAR_SPEC.nodata,
-              expectedLength
+              expectedLength,
+              1,
+              OPTIONAL_HANSEN_LOSSYEAR_SPEC.minValid,
+              OPTIONAL_HANSEN_LOSSYEAR_SPEC.maxValid
             );
           })
           .catch(() => {
@@ -362,14 +465,16 @@ export async function fetchCogCovariatesDetailed(
             width,
             height,
             nodata,
-            spec.resampleMethod ?? 'bilinear'
+            spec.resampleMethod ?? 'nearest'
           )
             .then((rawBand) => {
               optionalV3Arrays[v3Key] = normalizeBandArray(
                 rawBand,
                 nodata,
                 expectedLength,
-                scale
+                scale,
+                spec.minValid,
+                spec.maxValid
               );
             })
             .catch(() => {
