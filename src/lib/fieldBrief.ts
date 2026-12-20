@@ -9,6 +9,7 @@ import {
   type Language,
 } from './i18n';
 import type { VegetationMode } from './mlModel2030';
+import { MODEL_PROVENANCE } from './provenance';
 import { getTierLabel } from './risk2030Data';
 import type { RiskTier } from '../types/risk2030';
 
@@ -78,6 +79,9 @@ const LABELS: Record<
     noHotspots: string;
     caveatHeading: string;
     caveatBody: string;
+    modelArtifact: string;
+    covariateDataset: string;
+    trainingValidation: string;
     columns: [string, string, string, string, string, string, string];
   }
 > = {
@@ -121,6 +125,9 @@ const LABELS: Record<
     caveatHeading: 'Methodology & Field Caveats',
     caveatBody:
       'Per FAO FRA 2025 / UNECE, Uzbekistan holds 38,942 km² (8.8%) of forest land (mostly low-canopy saxaul, arid ridges, and net-expanding plantings) vs. ~140 kha (0.31%) in Hansen >30% tree cover. Live polygon scoring estimates calibrated 5-year loss probability (11-region CV ROC-AUC 0.739, Brier 0.120) and highlights the relative top-10% (p90) inside the polygon. Caveat: OSM unpaved road/track mapping is incomplete in deep Kyzylkum & Ustyurt (no mapped track != zero access); livestock grazing, uprooting, and groundwater drop are unobserved; 2025–2030 outcomes remain unverified until 2030 imagery exists.',
+    modelArtifact: 'Model artifact',
+    covariateDataset: '30 m covariate dataset',
+    trainingValidation: 'Training / validation',
     columns: ['#', 'Lat, Lon', 'Area (ha)', 'Peak Score', 'Elev / Slope', 'Sett / Crop Dist', 'Primary Driver'],
   },
   ru: {
@@ -163,6 +170,9 @@ const LABELS: Record<
     caveatHeading: 'Методологическое и полевое примечание',
     caveatBody:
       'По ФАО FRA 2025 / ЕЭК ООН лесной фонд Узбекистана — 38 942 км² (8,8% территории: саксаульники, редколесья и посадки Приаралья) против ~140 тыс. га (0,31%) по Hansen >30%. Живой скоринг оценивает калиброванную 5-летнюю вероятность потери (кросс-валидация на 11 регионах: ROC-AUC 0.739, Brier 0.120) и выделяет топ-10% (p90) внутри полигона. Важно: в глубоких Кызылкумах и на Устюрте карта дорог OSM неполна (нет дороги на карте != нет доступа); выпас, выкорчёвка и УГВ напрямую не измеряются; итоги 2025–2030 не верифицированы до снимков 2030 года.',
+    modelArtifact: 'Версия модели',
+    covariateDataset: 'Набор ковариат 30 м',
+    trainingValidation: 'Обучение / проверка',
     columns: ['#', 'Координаты', 'Площадь (га)', 'Пик риска', 'Высота / уклон', 'До жилья / пашни', 'Основной фактор'],
   },
   uz: {
@@ -205,6 +215,9 @@ const LABELS: Record<
     caveatHeading: 'Metodologik va dala eslatmasi',
     caveatBody:
       "FAO FRA 2025 / UNECE bo'yicha O'zbekiston o'rmon fondi 38 942 km² (8.8%: asosan saksovulzorlar va Orolbo'yi ekishlari), Hansen >30% esa atigi ~140 ming ga (0.31%). Jonli tahlil kalibrlangan 5 yillik yo'qotish ehtimolini (11 hudud kross-validatsiya: ROC-AUC 0.739, Brier 0.120) baholaydi va poligon ichidagi nisbiy top-10% (p90) qismni ko'rsatadi. Eslatma: chuqur Qizilqum va Ustyurtda OSM tuproq yo'llari xaritalanishi to'liq emas (xaritada yo'l yo'qligi kirish yo'q degani emas); yaylov bosimi, o'tin kovlash va yerosti suvi pasayishi bevosita o'lchanmaydi; 2025–2030 baholari 2030 tasvirlarigacha tasdiqlanmagan.",
+    modelArtifact: 'Model versiyasi',
+    covariateDataset: '30 m kovariatlar to‘plami',
+    trainingValidation: 'O‘qitish / tekshiruv',
     columns: ['#', 'Koordinata', 'Maydon (ga)', 'Pik ball', 'Balandlik / qiyalik', 'Aholi / ekin masofa', 'Asosiy omil'],
   },
 };
@@ -293,6 +306,11 @@ export function buildFieldBriefMarkdown(params: FieldBriefParams): string {
         ? `${L.partialFeaturesPrefix} ${riskSummary.missingV3Layers!.join(', ')} (${riskSummary.v3LayersLoaded ?? 0}/${riskSummary.v3LayersTotal ?? 5})`
         : L.fullFeatures;
     lines.push(`- **${L.featuresMode}**: ${featuresLine}`);
+    lines.push(`- **${L.modelArtifact}**: ${riskSummary.modelVersion ?? MODEL_PROVENANCE.modelVersion}`);
+    lines.push(`- **${L.covariateDataset}**: ${MODEL_PROVENANCE.covariatesVersion}`);
+    lines.push(
+      `- **${L.trainingValidation}**: ${MODEL_PROVENANCE.trainingWindow}; ${MODEL_PROVENANCE.validationProtocol}; ROC-AUC ${MODEL_PROVENANCE.macroRocAuc?.toFixed(3) ?? '—'}, PR-AUC ${MODEL_PROVENANCE.macroPrAuc?.toFixed(3) ?? '—'}`
+    );
     if ((riskSummary.priorLossPixels ?? 0) > 0) {
       lines.push(`- **${L.priorMasked}**: ${riskSummary.priorLossPixels?.toLocaleString()}`);
     }
@@ -410,6 +428,11 @@ export function buildFieldBriefText(params: FieldBriefParams): string {
         ? `${L.partialFeaturesPrefix} ${riskSummary.missingV3Layers!.join(', ')} (${riskSummary.v3LayersLoaded ?? 0}/${riskSummary.v3LayersTotal ?? 5})`
         : L.fullFeatures;
     lines.push(`${L.featuresMode}: ${featuresLine}`);
+    lines.push(`${L.modelArtifact}: ${riskSummary.modelVersion ?? MODEL_PROVENANCE.modelVersion}`);
+    lines.push(`${L.covariateDataset}: ${MODEL_PROVENANCE.covariatesVersion}`);
+    lines.push(
+      `${L.trainingValidation}: ${MODEL_PROVENANCE.trainingWindow}; ${MODEL_PROVENANCE.validationProtocol}; ROC-AUC ${MODEL_PROVENANCE.macroRocAuc?.toFixed(3) ?? '—'}, PR-AUC ${MODEL_PROVENANCE.macroPrAuc?.toFixed(3) ?? '—'}`
+    );
     if ((riskSummary.priorLossPixels ?? 0) > 0) {
       lines.push(`${L.priorMasked}: ${riskSummary.priorLossPixels?.toLocaleString()}`);
     }

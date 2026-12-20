@@ -40,6 +40,7 @@ import {
   TIER_COLORS,
   VALIDATION_METRICS,
 } from '../lib/risk2030Data';
+import { MODEL_PROVENANCE } from '../lib/provenance';
 import {
   buildClientMlRiskImage,
   buildTerritorialHotspotImage,
@@ -1642,6 +1643,45 @@ export const AreaInfoPage: React.FC<AreaInfoPageProps> = ({
           </p>
         </div>
       )}
+
+      <section
+        aria-labelledby="model-provenance-heading"
+        className="rounded-md border border-slate-200 bg-white p-4 text-xs text-slate-700"
+      >
+        <h2 id="model-provenance-heading" className="mb-2 font-semibold text-slate-900">
+          {t.provenanceTitle}
+        </h2>
+        <dl className="grid gap-x-4 gap-y-1 sm:grid-cols-2">
+          <div>
+            <dt className="inline font-medium">{t.provenanceModel}: </dt>
+            <dd className="inline font-mono">{MODEL_PROVENANCE.modelVersion}</dd>
+          </div>
+          <div>
+            <dt className="inline font-medium">{t.provenanceCovariates}: </dt>
+            <dd className="inline font-mono">{MODEL_PROVENANCE.covariatesVersion}</dd>
+          </div>
+          <div>
+            <dt className="inline font-medium">{t.provenanceTraining}: </dt>
+            <dd className="inline">{MODEL_PROVENANCE.trainingWindow}</dd>
+          </div>
+          <div>
+            <dt className="inline font-medium">{t.provenanceValidation}: </dt>
+            <dd className="inline">
+              {MODEL_PROVENANCE.validationProtocol} · ROC-AUC{' '}
+              {MODEL_PROVENANCE.macroRocAuc?.toFixed(3) ?? '—'} · PR-AUC{' '}
+              {MODEL_PROVENANCE.macroPrAuc?.toFixed(3) ?? '—'}
+            </dd>
+          </div>
+        </dl>
+        <a
+          href={MODEL_PROVENANCE.backtestReportUrl}
+          target="_blank"
+          rel="noreferrer"
+          className="mt-2 inline-block font-semibold text-emerald-800 underline underline-offset-2 hover:text-emerald-950"
+        >
+          {t.provenanceBacktest}
+        </a>
+      </section>
     </main>
   );
 };
