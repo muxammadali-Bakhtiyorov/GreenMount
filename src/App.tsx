@@ -49,13 +49,11 @@ import {
   analyzeShapeWith2030Dataset,
   computeRegionTierBreakdowns,
   getRegionLabel,
-  loadHighRiskPixels,
-  loadRegionSummary,
-  loadRiskGrid1Km,
   serializeGrid1KmToCsv,
   serializeGrid1KmToGeoJson,
   serializeHighRiskPixelsToCsv,
 } from './lib/risk2030Data';
+import { useRiskAtlasData } from './hooks/useRiskAtlasData';
 import {
   fetchCogCovariatesDetailed,
   type CogCovariateGrid,
@@ -116,12 +114,16 @@ export default function App() {
   const [page, setPageState] = useState<AppPage>(readInitialPage);
 
   // 2025 -> 2030 Vegetation Loss Risk Dataset State
-  const [regionSummaries, setRegionSummaries] = useState<RegionSummaryRow[]>([]);
-  const [gridCells1Km, setGridCells1Km] = useState<RiskGridCell1Km[]>([]);
-  const [highRiskPixels, setHighRiskPixels] = useState<HighRiskPixel[]>([]);
-  const [isLoadingGrid, setIsLoadingGrid] = useState<boolean>(true);
-  const [isLoadingHotspots, setIsLoadingHotspots] = useState<boolean>(false);
-  const [datasetError, setDatasetError] = useState<string | null>(null);
+  const {
+    regionSummaries,
+    gridCells1Km,
+    highRiskPixels,
+    isLoadingGrid,
+    isLoadingHotspots,
+    datasetError,
+    setDatasetError,
+    ensureHighRiskPixelsLoaded,
+  } = useRiskAtlasData();
 
   const [selectedRegion, setSelectedRegion] = useState<RegionId | 'all'>('all');
   const [reportRegion, setReportRegion] = useState<RegionId>('arslanbob');
@@ -164,46 +166,6 @@ export default function App() {
       window.removeEventListener('popstate', onHashOrPop);
     };
   }, []);
-
-  // Load region_summary.csv & risk_grid_1km.csv on startup
-  useEffect(() => {
-    let cancelled = false;
-    setIsLoadingGrid(true);
-    Promise.all([loadRegionSummary(), loadRiskGrid1Km()])
-      .then(([summaries, grid]) => {
-        if (cancelled) return;
-        setRegionSummaries(summaries);
-        setGridCells1Km(grid);
-        setDatasetError(null);
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        setDatasetError(
-          err instanceof Error ? err.message : 'Unable to load 2025→2030 risk datasets.'
-        );
-      })
-      .finally(() => {
-        if (!cancelled) setIsLoadingGrid(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const ensureHighRiskPixelsLoaded = useCallback(async () => {
-    if (highRiskPixels.length > 0 || isLoadingHotspots) return;
-    setIsLoadingHotspots(true);
-    try {
-      const pixels = await loadHighRiskPixels();
-      setHighRiskPixels(pixels);
-    } catch (err: unknown) {
-      setDatasetError(
-        err instanceof Error ? err.message : 'Unable to load high_risk_pixels.csv.'
-      );
-    } finally {
-      setIsLoadingHotspots(false);
-    }
-  }, [highRiskPixels.length, isLoadingHotspots]);
 
   const handleChangeGridMetric = useCallback(
     (metric: GridColorMetric) => {

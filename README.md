@@ -217,31 +217,34 @@ GreenMount eliminates this artifact **with zero raster-inference backend servers
 ## Local Setup & Environment Variables
 
 ### Prerequisites
-- **Node.js** `>= 20` and **npm**
+- **Node.js** `>= 20` and **Bun** (the checked-in lockfile is Bun's lock format)
 - Outbound HTTPS access to public Sentinel-2 COGs (`earth-search.aws.element84.com`, `sentinel-cogs.s3.us-west-2.amazonaws.com`) and the Cloudflare R2 COG CDN.
 
 ### Installation & Running Locally
 
 ```bash
 # 1. Install dependencies
-npm install
+bun install --frozen-lockfile
 
 # 2. Optional: configure custom R2 COG base URL (defaults use GreenMount's public R2 bucket)
 cp .env.example .env
 
 # 3. Start full-stack dev server (Express API + Vite SPA on http://localhost:3000)
-npm run dev
+bun run dev
 ```
 
 ### Verification & Production Start
 
 ```bash
-npm run lint          # TypeScript typecheck (tsc --noEmit)
-npm run build         # Production frontend bundle -> dist/
-npm run start         # Run production Express server (NODE_ENV=production tsx server.ts)
+bun run test          # Focused geospatial, ML scoring & API validation tests
+bun run lint          # TypeScript typecheck (tsc --noEmit)
+bun run build         # Production frontend bundle -> dist/
+bun run start         # Run production Express server (NODE_ENV=production tsx server.ts)
 ```
 
 Verify API readiness anytime via `GET /api/health` (returns `model: "phase5_2025_v3_biome_stratified"`, `modelFeatures: 15`, `regions`, and `trainingStrata`).
+
+The Regional Reports page and exported field briefs identify the active model artifact and 30 m covariate version, summarize the 2020–2025 11-region leave-one-region-out validation, and link to the full backtest report. CI runs the same test, typecheck, and production build checks on pushes and pull requests.
 
 ### Environment Variables (`.env.example`)
 

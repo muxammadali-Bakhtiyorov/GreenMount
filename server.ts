@@ -6,21 +6,14 @@ import {
   generateNdviGeoTiff,
   isValidationError,
   runNdviAnalyze,
-  ValidationError,
 } from './server/ndviAnalyze.js';
+import {
+  parseNdviGeoTiffRequest,
+  parseNdviRequest,
+} from './server/ndviRequest.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
-
-function parseOptionalNumber(raw: unknown, defaultVal: number | null, field: string): number | null {
-  if (raw === undefined || raw === null || raw === '') return defaultVal;
-  if (typeof raw === 'number') return raw;
-  if (typeof raw === 'string' && raw.trim() !== '') {
-    const parsed = Number(raw);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  throw new ValidationError(`Invalid ${field} parameter.`);
-}
 
 async function startServer() {
   const app = express();
@@ -93,23 +86,7 @@ async function startServer() {
 
   app.post('/api/ndvi-analyze', async (req, res) => {
     try {
-      if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
-        throw new ValidationError('Invalid JSON payload.');
-      }
-      const { polygon, bbox, startDate, endDate, maxCloud, baselineYear } = req.body as Record<
-        string,
-        unknown
-      >;
-      const parsedCloud = parseOptionalNumber(maxCloud, 20, 'maxCloud') ?? 20;
-      const parsedBaseline = parseOptionalNumber(baselineYear, null, 'baselineYear');
-      const result = await runNdviAnalyze({
-        polygon: polygon as [number, number][] | undefined,
-        bbox: bbox as [number, number, number, number],
-        startDate: startDate as string | undefined,
-        endDate: endDate as string | undefined,
-        maxCloud: parsedCloud,
-        baselineYear: parsedBaseline,
-      });
+      const result = await runNdviAnalyze(parseNdviRequest(req.body));
       const jsonStr = JSON.stringify(result);
       const acceptEncoding = String(req.headers['accept-encoding'] ?? '');
       if (jsonStr.length > 32 * 1024 && acceptEncoding.includes('gzip')) {
@@ -135,32 +112,8 @@ async function startServer() {
 
   app.post('/api/ndvi-geotiff', async (req, res) => {
     try {
-      if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
-        throw new ValidationError('Invalid JSON payload.');
-      }
-      const { polygon, bbox, startDate, endDate, maxCloud, baselineYear, format } =
-        req.body as Record<string, unknown>;
-      if (
-        format !== undefined &&
-        format !== 'ndvi' &&
-        format !== 's2' &&
-        format !== 'diff'
-      ) {
-        throw new ValidationError('Invalid format parameter: must be ndvi, s2, or diff.');
-      }
-      const fmt: 'ndvi' | 's2' | 'diff' =
-        format === 's2' || format === 'diff' ? format : 'ndvi';
-      const parsedCloud = parseOptionalNumber(maxCloud, 20, 'maxCloud') ?? 20;
-      const parsedBaseline = parseOptionalNumber(baselineYear, null, 'baselineYear');
-
       const { buffer, filename } = await generateNdviGeoTiff({
-        polygon: polygon as [number, number][] | undefined,
-        bbox: bbox as [number, number, number, number],
-        startDate: startDate as string | undefined,
-        endDate: endDate as string | undefined,
-        maxCloud: parsedCloud,
-        baselineYear: parsedBaseline,
-        format: fmt,
+        ...parseNdviGeoTiffRequest(req.body),
       });
       const safeFilename = filename.replace(/[^a-zA-Z0-9._-]/g, '_');
       res.setHeader('Content-Type', 'image/tiff');
